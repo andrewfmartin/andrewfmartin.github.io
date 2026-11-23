@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#213b37" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Little Lives e — Recovery Lab AB8 (8 slots, 1/bucket)</title>
+<title>Little Lives I — Adaptive Congestion + Early Interrupt (Experimental)</title>
 <style>
 :root{--ink:#243734;--paper:#fff9e8;--border:#293d36;--gold:#ffd66e;--green:#8dc69a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -2386,7 +2386,7 @@ function gridlockChooseChampion(region,candidates){
  championStats.selected++;return candidate;
 }
 function gridlockIsChampion(n){const c=n?._gridlockChampion;
- return !!(c&&dayMinutes<c.until&&gridlockOperationForKey(c.region)?.championId===n.id);
+ return !!(c&&dayMinutes<c.until&&gridlockRegions.get(c.region)?.championId===n.id);
 }
 function gridlockReason(r){gridlockReasons[r]=(gridlockReasons[r]||0)+1;return r;}
 function gridlockDisplaceReason(n,place,coordinated=false,regionKey=null){
@@ -2412,18 +2412,10 @@ const GRIDLOCK_MAX_CHAIN=16,GRIDLOCK_MAX_SEARCH_NODES=100,GRIDLOCK_PLAN_RADIUS=1
 const GRIDLOCK_CAMPAIGN_MAX_WAVES=4,GRIDLOCK_CAMPAIGN_MAX_PEOPLE=24;
 const GRIDLOCK_CAMPAIGN_MAX_MINUTES=26,GRIDLOCK_CAMPAIGN_CROSSING_STEPS=2;
 const GRIDLOCK_CAMPAIGN_RETRY_DELAY=1.6;
-// Shared planner budget stays unchanged in every scheduler experiment.
-// Independent knobs for the B / C / BC factorial. Neither changes CPU-node budget.
-const GRIDLOCK_GLOBAL_OP_LIMIT=8,GRIDLOCK_SAME_BUCKET_OP_LIMIT=1;
-const GRIDLOCK_MAX_ACTIVE_PLANS=GRIDLOCK_GLOBAL_OP_LIMIT,GRIDLOCK_MAX_PLAN_NODES_PER_TICK=160;
-let gridlockOperationSerial=0;
-function gridlockOperationForKey(key){return gridlockActivePlans.get(key)||gridlockRegions.get(key);}
-const gridlockSchedulerStats={globalCapDeferrals:0,startsPerTickDeferrals:0,
- nodeBudgetDeferrals:0,noChampionDeferrals:0,oldestReadyWait:0,
- secondaryAttempts:0,secondaryStarted:0,secondaryDeferrals:0,
- secondaryConflict:0,secondaryCompleted:0,simultaneousBucketPeak:0,
- readyWaitAtStartSum:0,readyWaitStarts:0,readyNow:0,
- hypotheticalPhantomCooldowns:0};
+// A = fair activation accounting. B/C use these testable bounded knobs.
+// Default production candidate keeps e's four global slots and one per bucket.
+const GRIDLOCK_MAX_ACTIVE_PLANS=8,GRIDLOCK_MAX_PLAN_NODES_PER_TICK=160;
+const RECOVERY_MAX_OPERATIONS_PER_BUCKET=1;
 // Burst limits apply to a GEOGRAPHIC incident, never to each affected citizen.
 const GRIDLOCK_TIER2_FAILURES=2,GRIDLOCK_TIER3_FAILURES=4;
 // Safe default: champion ownership, not search-budget escalation.  The opt-in
@@ -2442,6 +2434,9 @@ const gridlockStats={reports:0,regionCreated:0,regionRetired:0,peakRegions:0,pea
  tier3Cooldowns:0,tier3Throttled:0,progressResets:0,reasonDeferred:0,observedMovement:0,
  handoffsCreated:0,handoffsReleased:0,handoffDenied:0,
  campaignsStarted:0,campaignsSucceeded:0,campaignsFailed:0,campaignsAborted:0,
+ schedulerSlotDeferrals:0,schedulerStartDeferrals:0,schedulerBudgetDeferrals:0,
+ schedulerEligibleWaitMinutes:0,schedulerOldestWait:0,schedulerAdmissions:0,
+ schedulerBucketSecondAttempts:0,schedulerBucketSecondStarts:0,
  campaignExtraWaves:0,campaignWaveFailures:0,campaignParticipantsPeak:0,
  campaignProtectedPeak:0,campaignReleases:0,campaignAgeLimit:0,
  campaignChampionSteps:0,campaignSourcePasses:0,campaignReusedParticipants:0,
@@ -2449,7 +2444,7 @@ const gridlockStats={reports:0,regionCreated:0,regionRetired:0,peakRegions:0,pea
  admissionHolds:0,retriesDeferred:0,unresolved:0,starvationRescues:0};
 function gridlockPlanSourceLocked(n){
  const incident=n?._gridlockSource;
- const region=incident&&gridlockOperationForKey(incident.region);
+ const region=incident&&gridlockRegions.get(incident.region);
  return !!(region?.plan&&region.plan.sourceId===n.id&&n.place===region.place);
 }
 function gridlockHandoffTile(place,x,y){return `${place}:${Math.round(x)},${Math.round(y)}`;}
@@ -2496,13 +2491,84 @@ function gridlockHandoffAllowed(n,place,x,y){
  gridlockStats.handoffDenied++;return false;
 }
 function gridlockKey(place,x,y){return `${place}:${Math.floor(x/GRIDLOCK_CELL)}:${Math.floor(y/GRIDLOCK_CELL)}`;}
+// H: sparse, exceptional evidence-driven navigation costs. These are advisory
+// weights, never walls or ownership claims, and never enter citizen save data.
+const CONGESTION_OVERLAY_LIMIT=96,CONGESTION_COST_CAP=10;
+const congestionOverlay=new Map(),congestionReportAt=new Map();
+let congestionRevision=0,congestionLastSweep=0,congestionOverlayCursor=congestionOverlay.entries();
+const congestionStats={reports:0,activations:0,expired:0,decays:0,weightedAStarTiles:0,
+ weightedGraphAttempts:0,weightedGraphAccepted:0,weightedGraphBudgetStops:0,
+ weightedGraphNodes:0,routePenalties:0,peakBuckets:0};
+function congestionTile(place,x,y){
+ if(place!=='town'||!congestionOverlay.size)return 0;
+ const bx=Math.floor(x/GRIDLOCK_CELL),by=Math.floor(y/GRIDLOCK_CELL);
+ const region=congestionOverlay.get(`${place}:${bx}:${by}`);
+ if(!region)return 0;
+ const xx=Math.floor(x)-bx*GRIDLOCK_CELL,yy=Math.floor(y)-by*GRIDLOCK_CELL;
+ return xx>=0&&yy>=0&&xx<GRIDLOCK_CELL&&yy<GRIDLOCK_CELL?
+  region.values[yy*GRIDLOCK_CELL+xx]:0;
+}
+function congestionRoutePenalty(route,stopAt=Infinity){
+ if(!congestionOverlay.size||!route)return 0;
+ let sum=0;for(const p of route){sum+=congestionTile('town',p.x,p.y);
+  if(sum>=stopAt)break;}
+ return sum;
+}
+function congestionSignal(n,p,region){
+ if(n.place!=='town'||n.delay<2.4||n._gridlockLease||gridlockPlanSourceLocked(n)||region.entries.size<3)return;
+ const x=Math.round(p.x),y=Math.round(p.y),key=gridlockKey('town',x,y);
+ const seen=congestionReportAt.get(n.id);
+ if(seen&&seen.key===key&&seen.x===x&&seen.y===y&&dayMinutes-seen.at<2.5)return;
+ // Gridlock's original three-distinct-resident/nine-report condition remains
+ // the evidence gate. No heat for solitary furniture/traffic waits.
+ let stalled=0,reports=0;
+ for(const [id,e] of region.entries){const other=residents[id];
+  if(dayMinutes-e.last<=6&&other?.route?.length&&other.delay>=2.4){
+   stalled++;reports+=Math.min(12,e.reports);if(stalled>=3&&reports>=9)break;}}
+ if(stalled<3||reports<9)return;
+ congestionReportAt.set(n.id,{key,x,y,at:dayMinutes});
+ let cell=congestionOverlay.get(key);
+ if(!cell){
+  if(congestionOverlay.size>=CONGESTION_OVERLAY_LIMIT)return;
+  cell={values:new Uint8Array(GRIDLOCK_CELL*GRIDLOCK_CELL),lastReport:dayMinutes,
+   lastFade:dayMinutes,lastRevisionAt:-Infinity};congestionOverlay.set(key,cell);
+  congestionStats.activations++;congestionStats.peakBuckets=Math.max(congestionStats.peakBuckets,congestionOverlay.size);
+ }
+ const ix=((y%GRIDLOCK_CELL)+GRIDLOCK_CELL)%GRIDLOCK_CELL*GRIDLOCK_CELL+
+  ((x%GRIDLOCK_CELL)+GRIDLOCK_CELL)%GRIDLOCK_CELL;
+ cell.values[ix]=Math.min(CONGESTION_COST_CAP,cell.values[ix]+3);
+ cell.lastReport=dayMinutes;congestionStats.reports++;
+ // Quantize cache changes: no static tree invalidation and no per-report
+ // weighted-graph churn at 10x. The next graph request sees a fresh epoch.
+ if(dayMinutes-cell.lastRevisionAt>=3){cell.lastRevisionAt=dayMinutes;congestionRevision++;}
+}
+function congestionOverlayService(){
+ if(dayMinutes-congestionLastSweep<2)return;
+ congestionLastSweep=dayMinutes;
+ for(let checked=0,limit=Math.min(16,congestionOverlay.size);checked<limit;checked++){
+  let next=congestionOverlayCursor.next();
+  if(next.done){congestionOverlayCursor=congestionOverlay.entries();next=congestionOverlayCursor.next();if(next.done)break;}
+  const [key,cell]=next.value;
+  const dec=Math.floor((dayMinutes-cell.lastFade)/6);
+  if(dec>0){let any=false;for(let i=0;i<cell.values.length;i++){
+    cell.values[i]=Math.max(0,cell.values[i]-dec);if(cell.values[i])any=true;}
+   cell.lastFade+=dec*6;congestionStats.decays++;congestionRevision++;
+   if(!any&&dayMinutes-cell.lastReport>=6){congestionOverlay.delete(key);congestionStats.expired++;}
+  }
+ }
+ // At most a bounded set of resident evidence records; no unbounded history.
+ if(congestionReportAt.size>residents.length+64)
+  for(const [id,r] of congestionReportAt)if(dayMinutes-r.at>30||!residents[id])congestionReportAt.delete(id);
+}
+function congestionOverlayClear(){congestionOverlay.clear();congestionReportAt.clear();congestionOverlayCursor=congestionOverlay.entries();congestionRevision++;congestionLastSweep=0;}
+
 function gridlockObserve(n,p,blocker){
  if(!n||!p||n.place==='away'||!n.route?.length)return;
  const key=gridlockKey(n.place,p.x,p.y);
  let r=gridlockRegions.get(key);
  if(!r){
   if(gridlockRegions.size>=GRIDLOCK_REGION_LIMIT){
-   for(const [oldKey,old] of gridlockRegions)if(!old.plan&&dayMinutes-old.lastReport>3){
+   for(const [oldKey,old] of gridlockRegions)if(!old.plan&&!old._recoveryChild?.plan&&dayMinutes-old.lastReport>3){
     gridlockClearChampion(old);gridlockRegions.delete(oldKey);gridlockStats.regionRetired++;break;}
    if(gridlockRegions.size>=GRIDLOCK_REGION_LIMIT)return;
   }
@@ -2526,7 +2592,7 @@ function gridlockObserve(n,p,blocker){
  e.ox=n.x;e.oy=n.y;
  e.last=dayMinutes;e.reports++;e.x=Math.round(p.x);e.y=Math.round(p.y);e.blockedBy=blocker?.id;
  if(r.entries.size>64){for(const [id,c] of r.entries)if(id!==n.id&&dayMinutes-c.last>2){r.entries.delete(id);break;}}
- gridlockStats.reports++;
+ gridlockStats.reports++;congestionSignal(n,p,r);
  gridlockStats.peakObserved=Math.max(gridlockStats.peakObserved,r.entries.size);
 }
 const trafficCacheStats={geometryHits:0,geometryMisses:0,corridorHits:0,corridorMisses:0,
@@ -2737,10 +2803,8 @@ function gridlockReturnToNormal(region,reason='cooldown'){
  region.lastEscalationEnd=reason;
 }
 function gridlockTryPlan(region){
- if(gridlockPlansStarted>=2){gridlockSchedulerStats.startsPerTickDeferrals++;return null;}
- if(gridlockActivePlans.size>=GRIDLOCK_MAX_ACTIVE_PLANS){
-  gridlockSchedulerStats.globalCapDeferrals++;return null;}
- if(gridlockPlanBudget<=0){gridlockSchedulerStats.nodeBudgetDeferrals++;return null;}
+ if(gridlockPlansStarted>=2||gridlockActivePlans.size>=GRIDLOCK_MAX_ACTIVE_PLANS||
+    gridlockPlanBudget<=0)return null;
  const tier=gridlockEscalationLevel(region);
  if(tier===3&&gridlockTier3ThisTick>=1){gridlockStats.tier3Throttled++;return null;}
  region.tier=tier;
@@ -2751,6 +2815,10 @@ function gridlockTryPlan(region){
    GRIDLOCK_MAX_PLAN_NODES_PER_TICK+GRIDLOCK_BURST_NODES-gridlockPlanBudget);
   gridlockPlanBudget+=extra;gridlockStats.tier3Budgets+=extra;
  }
+ gridlockStats.planAttempts++;
+ if(tier===3)gridlockStats.tier3Attempts++;
+ else if(tier===2)gridlockStats.tier2Attempts++;
+ else gridlockStats.tier1Attempts++;
  // Tier 2 now grants *coordination persistence*, not an automatic bigger
  // geometric search. Tier 3 is opt-in and uses only a modest bounded burst.
  const radius=tier===3?16:GRIDLOCK_PLAN_RADIUS;
@@ -2758,13 +2826,7 @@ function gridlockTryPlan(region){
  const chain=tier===3?10:GRIDLOCK_MAX_CHAIN;
  let plan=null;
  const champion=gridlockChooseChampion(region,gridlockCandidates(region));
- if(!champion){gridlockSchedulerStats.noChampionDeferrals++;return null;}
- // Only a REAL vacancy planning attempt consumes the geographic retry gate.
- // A full global cap, start cap, node budget, or champion-selection hold does not.
- gridlockStats.planAttempts++;
- if(tier===3)gridlockStats.tier3Attempts++;
- else if(tier===2)gridlockStats.tier2Attempts++;
- else gridlockStats.tier1Attempts++;
+ if(!champion)return null; // Fairness cooldown, not a failed vacancy search.
  // The chosen traveler gets a bounded ownership window. A temporary yield,
  // stale route or zero-occupant tile is a diagnosis, not permission to abandon
  // them and select whoever happens to be easiest to move this cycle.
@@ -2782,8 +2844,6 @@ function gridlockTryPlan(region){
     candidate.n._blockedStandstill=null;candidate.n.nextRouteTry=dayMinutes;
     championStats.trafficOnly++;
    }
-   if(region.lastFailureReason==='leased-root'||region.lastFailureReason==='handoff-conflict')
-    gridlockSchedulerStats.secondaryConflict++;
    if(region.lastFailureReason!=='bounded-vacancy-missing')gridlockStats.reasonDeferred++;
    continue;
   }
@@ -2904,12 +2964,15 @@ function gridlockEndPlan(region,completed){
  gridlockStats.plansCompleted+=completed?1:0;
  gridlockStats.plansAborted+=completed?0:1;
  region.plan=null;region.operation=null;gridlockActivePlans.delete(region.key);
- if(region.parentKey){
-  const parent=gridlockRegions.get(region.parentKey);
-  if(parent?.secondaryKey===region.key)parent.secondaryKey=null;
-  gridlockSchedulerStats.secondaryCompleted++;
- }
  region.holdUntil=dayMinutes+2;
+ if(region._recoveryParent){
+  // Virtual recovery regions are operation IDs, not geographic detectors.
+  // Erasing the child releases only its own championship/claims.
+  gridlockClearChampion(region,'released');
+  if(region._recoveryParent._recoveryChild===region)
+   region._recoveryParent._recoveryChild=null;
+  gridlockRegions.delete(region.key);
+ }
 }
 function gridlockCampaignCleared(region){
  const op=region.operation,n=residents[op?.sourceId];if(!op||!n)return false;
@@ -3048,87 +3111,107 @@ function gridlockAdvancePlan(region){
  }
 }
 
-// Same-bucket recovery is cooperative concurrency, not a Web Worker. An
-// active parent may host one independent child operation with its OWN claim ID.
-// Whole-wave atomic reservations and participant leases reject actual overlap.
-function gridlockTrySecondary(parent){
- if(GRIDLOCK_SAME_BUCKET_OP_LIMIT<2||!parent.plan||parent.secondaryKey||
-    dayMinutes<(parent.secondaryRetryAt||0))return false;
- const raw=gridlockCandidates(parent).filter(c=>
-  c.n.id!==parent.operation?.sourceId&&c.n.id!==parent.championId&&
-  !gridlockPlanOwners.has(c.n.id)&&!gridlockPlanSourceLocked(c.n)).slice(0,3);
- if(!raw.length)return false;
- if(gridlockActivePlans.size>=GRIDLOCK_MAX_ACTIVE_PLANS){
-  gridlockSchedulerStats.globalCapDeferrals++;gridlockSchedulerStats.secondaryDeferrals++;return false;
+// Admission checks are deliberately side-effect free. A rejected request must
+// not pay a five-minute regional cooldown without receiving any planning slot.
+function gridlockSchedulingReady(){return gridlockActivePlans.size<GRIDLOCK_MAX_ACTIVE_PLANS&&
+  gridlockPlansStarted<2&&gridlockPlanBudget>0;}
+function gridlockScheduleWait(region,kind){
+ if(region._schedulerWaitingSince===undefined)region._schedulerWaitingSince=dayMinutes;
+ gridlockStats.schedulerEligibleWaitMinutes+=.05;
+ if(kind==='slots')gridlockStats.schedulerSlotDeferrals++;
+ else if(kind==='starts')gridlockStats.schedulerStartDeferrals++;
+ else gridlockStats.schedulerBudgetDeferrals++;
+}
+function gridlockScheduleAdmit(region){
+ const waited=dayMinutes-(region._schedulerWaitingSince??dayMinutes);
+ gridlockStats.schedulerOldestWait=Math.max(gridlockStats.schedulerOldestWait,waited);
+ gridlockStats.schedulerAdmissions++;
+ region._schedulerWaitingSince=undefined;
+ region.lastAttempt=dayMinutes;gridlockStats.activations++;
+}
+// C: experimental second operation in ONE geographic reporting bucket.
+// A virtual region has a *unique* claim identity; geographic incidents remain
+// unchanged. No physical participant or handoff tile can belong to both.
+let recoveryOperationSerial=0;
+function gridlockTrySecondOperation(parent){
+ if(RECOVERY_MAX_OPERATIONS_PER_BUCKET<2||!parent?.plan||
+    parent._recoveryChild?.plan||dayMinutes<(parent._nextRecoveryChildTry||0))return false;
+ const candidates=gridlockCandidates(parent);
+ // Fast eligibility preflight: the champion and every active participant from
+ // the first recovery are ineligible. Do not burn a global slot or cooldown on
+ // the same blocked root that already belongs to the parent operation.
+ const independent=[];
+ for(const candidate of candidates){
+  const spot=candidate.n.route?.[0],n=candidate.n;
+  if(!spot||n._gridlockLease||gridlockPlanSourceLocked(n))continue;
+  const root=occupiedAt(n,parent.place,spot.x,spot.y,.85);
+  if(!root||root._gridlockLease||gridlockPlanOwners.has(root.id)||
+     gridlockDisplaceReason(root,parent.place,true,null))continue;
+  independent.push(candidate);
  }
- if(gridlockPlansStarted>=2){gridlockSchedulerStats.startsPerTickDeferrals++;
-  gridlockSchedulerStats.secondaryDeferrals++;return false;}
- if(gridlockPlanBudget<=0){gridlockSchedulerStats.nodeBudgetDeferrals++;
-  gridlockSchedulerStats.secondaryDeferrals++;return false;}
- let attempted=false;
- // Try up to THREE independent candidates under the SAME shared node budget.
- // An impossible Amanda (empty next tile) must not suppress Garrett's legal
- // physical recovery for five minutes simply because Amanda scored higher.
- for(const candidate of raw){
-  if(gridlockPlanBudget<=0)break;
-  const sub={...parent,key:parent.key+'@'+(++gridlockOperationSerial),
-   parentKey:parent.key,entries:new Map([[candidate.n.id,candidate.entry]]),
-   plan:null,operation:null,championId:null,championTries:0,
-   lastChampionId:null,lastChampionEnd:-Infinity,championNextAllowedAt:0,
-   lastAttempt:-Infinity,failedAttempts:0,viableFailures:0,
-   tier:1,pulses:0,cooldownUntil:0,secondaryKey:null};
-  const before=gridlockStats.planAttempts;gridlockSchedulerStats.secondaryAttempts++;
-  const plan=gridlockTryPlan(sub);
-  attempted=attempted||gridlockStats.planAttempts>before;
-  if(!plan){gridlockClearChampion(sub,'no-plan');continue;}
-  parent.secondaryKey=sub.key;parent.secondaryRetryAt=dayMinutes+5;
-  gridlockSchedulerStats.secondaryStarted++;
-  gridlockSchedulerStats.simultaneousBucketPeak=Math.max(
-   gridlockSchedulerStats.simultaneousBucketPeak,2);
-  return true;
+ if(!independent.length)return false;
+ if(!gridlockSchedulingReady()){
+  gridlockScheduleWait(parent,gridlockActivePlans.size>=GRIDLOCK_MAX_ACTIVE_PLANS?'slots':
+   gridlockPlansStarted>=2?'starts':'budget');
+  return false;
  }
- // A real failed local search can back off; slot/budget deferrals cannot.
- if(attempted)parent.secondaryRetryAt=dayMinutes+5;
- return false;
+ const child={...parent,
+  key:parent.key+'#recovery'+(++recoveryOperationSerial),
+  _recoveryParent:parent,_recoveryChild:null,
+  entries:new Map(independent.map(c=>[c.n.id,c.entry])),
+  plan:null,operation:null,championId:null,championSince:0,championUntil:0,
+  championTries:0,lastChampionId:null,lastChampionEnd:-Infinity,
+  championNextAllowedAt:0,_schedulerWaitingSince:undefined,
+  lastAttempt:-Infinity,failedAttempts:0,tier:1,pulses:0,viableFailures:0,
+  lastPhysicalProgress:dayMinutes,cooldownUntil:0,holdUntil:0};
+ // Keep child indexed while starting, so the source-lock and exact wave
+ // ownership checks recognize this operation during its first physical tick.
+ if(gridlockRegions.size>=GRIDLOCK_REGION_LIMIT)return false;
+ gridlockRegions.set(child.key,child);
+ // The parent is the waiting incident, even though the admitted owner is
+ // the child operation. Clear its scheduler-age marker on admission.
+ if(parent._schedulerWaitingSince!==undefined){
+  gridlockStats.schedulerOldestWait=Math.max(gridlockStats.schedulerOldestWait,
+   dayMinutes-parent._schedulerWaitingSince);
+  parent._schedulerWaitingSince=undefined;
+ }
+ gridlockScheduleAdmit(child);
+ gridlockStats.schedulerBucketSecondAttempts++;
+ const started=!!gridlockTryPlan(child);
+ parent._nextRecoveryChildTry=dayMinutes+(started?0.5:5);
+ if(started){parent._recoveryChild=child;gridlockStats.schedulerBucketSecondStarts++;}
+ else{gridlockClearChampion(child,'failed');gridlockRegions.delete(child.key);}
+ return started;
 }
 function gridlockService(){
  gridlockPlanBudget=GRIDLOCK_MAX_PLAN_NODES_PER_TICK;gridlockPlansStarted=0;gridlockTier3ThisTick=0;
+ // Active plans have their own bounded cadence, independent of how many other
+ // regions are merely observing congestion. Long-lived crowds cannot starve a
+ // physically ongoing movement sequence by filling the incident directory.
  for(const region of [...gridlockActivePlans.values()])gridlockAdvancePlan(region);
- let ready=0;const processed=new Set();
- for(let checked=0;checked<GRIDLOCK_REGIONS_PER_TICK&&gridlockRegions.size;checked++){
+ for(let checked=0,limit=Math.min(GRIDLOCK_REGIONS_PER_TICK,gridlockRegions.size);checked<limit;checked++){
   let next=gridlockCursor.next();
   if(next.done){gridlockCursor=gridlockRegions.values();next=gridlockCursor.next();if(next.done)break;}
   const r=next.value;
-  if(processed.has(r.key))break; // A small region directory is never polled twice per tick.
-  processed.add(r.key);
-  if(!r.plan&&!r.secondaryKey&&dayMinutes-r.lastReport>26){gridlockClearChampion(r);
+  if(r._recoveryParent)continue;
+  if(!r.plan&&!r._recoveryChild?.plan&&dayMinutes-r.lastReport>26){gridlockClearChampion(r);
    gridlockRegions.delete(r.key);gridlockStats.regionRetired++;continue;}
   for(const [id,e] of r.entries)if(dayMinutes-e.last>6||!residents[id]||residents[id].place!==r.place)r.entries.delete(id);
-  // Active primary operation: offer one extra independent champion in the same
-  // geographic bucket, but NEVER reserve a person or tile already claimed.
-  if(r.plan){gridlockTrySecondary(r);continue;}
-  if(r.entries.size<3){r.eligibleSince=null;continue;}
+  if(r.plan){gridlockTrySecondOperation(r);continue;}
+  if(dayMinutes-r.lastAttempt<5||r.entries.size<3)continue;
   let reports=0,stalled=0;
   for(const [id,e] of r.entries){const n=residents[id];
    if(n?.route?.length&&n.delay>=2.4&&!n._gridlockLease){stalled++;reports+=Math.min(12,e.reports);}
   }
-  if(stalled<3||reports<9){r.eligibleSince=null;continue;}
-  if(r.eligibleSince===undefined||r.eligibleSince===null)r.eligibleSince=dayMinutes;
-  if(dayMinutes-r.lastAttempt<5)continue;
-  ready++;
-  const before=gridlockStats.planAttempts;
+  if(stalled<3||reports<9)continue;
+  if(!gridlockSchedulingReady()){
+   gridlockScheduleWait(r,gridlockActivePlans.size>=GRIDLOCK_MAX_ACTIVE_PLANS?'slots':
+    gridlockPlansStarted>=2?'starts':'budget');
+   continue;
+  }
+  gridlockScheduleAdmit(r);
   gridlockTryPlan(r);
-  if(gridlockStats.planAttempts>before){
-   r.lastAttempt=dayMinutes;gridlockStats.activations++;
-   const waited=Math.max(0,dayMinutes-r.eligibleSince);
-   gridlockSchedulerStats.oldestReadyWait=Math.max(gridlockSchedulerStats.oldestReadyWait,waited);
-   gridlockSchedulerStats.readyWaitAtStartSum+=waited;
-   gridlockSchedulerStats.readyWaitStarts++;
-   r.eligibleSince=null;
-  }else gridlockSchedulerStats.hypotheticalPhantomCooldowns++;
-  if(r.plan)gridlockTrySecondary(r);
  }
- gridlockSchedulerStats.readyNow=ready;
 }
 function trafficZoneAt(place,x,y){const cx=Math.floor(x/CELL),cy=Math.floor(y/CELL);
  let z=trafficCells.get(`${place}:${cx}:${cy}`);
@@ -3530,7 +3613,7 @@ function clearGridlockService(){
   const source=residents[region.operation?.sourceId??region.plan?.sourceId];
   if(source?._gridlockSource?.region===region.key)source._gridlockSource=null;
  }
- gridlockHandoffs.clear();
+ gridlockHandoffs.clear();congestionInterruptClear();congestionOverlayClear();
  // Static edits/load invalidate EVERY pending vacancy plan, just as they
  // invalidate ordinary routes. Preserve each individual's destination for the
  // normal retry scheduler; the controller owns no lasting behavior or save data.
@@ -3545,11 +3628,7 @@ function clearGridlockService(){
    n.phase='path-wait';physicalTickCitizens.add(n);
   }else{n.phase='idle';physicalTickCitizens.delete(n);n.thinkAt=dayMinutes+2;registerIdle(n);}
  }
- for(const region of gridlockActivePlans.values())if(region.parentKey)
-  gridlockClearChampion(region,'reset');
- for(const region of gridlockRegions.values()){
-  gridlockClearChampion(region,'reset');region.secondaryKey=null;region.secondaryRetryAt=0;
- }
+ for(const region of gridlockRegions.values())gridlockClearChampion(region,'reset');
  gridlockRegions.clear();gridlockActivePlans.clear();gridlockPlanOwners.clear();
  gridlockCursor=gridlockRegions.values();
 }
@@ -4010,7 +4089,9 @@ function stepPathJob(j,limit=PATH_SLICE_NODES){if(j.done||j.cancelled)return 0;
    const x=x0+dx,y=y0+dy;if(x<minX||y<minY||x>=minX+W||y>=minY+H)continue;
    const ni=(y-minY)*W+x-minX;
    if(doneFlags[ni]||blocked(x,y,place)||hard&&near[ni]&&ni!==j.goal)continue;
-   const g=g0+1+(near[ni]&&ni!==j.goal?CROWD_COST:0);
+   const overlay=(place==='town'?congestionTile(place,x,y):0);
+   if(overlay)congestionStats.weightedAStarTiles++;
+   const g=g0+1+(near[ni]&&ni!==j.goal?CROWD_COST:0)+overlay;
    if(!seen[ni]||g<gs[ni]){
     seen[ni]=1;gs[ni]=g;prev[ni]=cur;
     const h=Math.abs(ex-x)+Math.abs(ey-y);pathHeapPush(j,ni,g+h+h*.001);
@@ -4024,7 +4105,7 @@ function stepPathJob(j,limit=PATH_SLICE_NODES){if(j.done||j.cancelled)return 0;
  }
  return used;
 }
-function pathStartFrame(){sharedTreesStartedThisTick=0;pathNodesLeft=PATH_FRAME_NODES;pathNodesThisTick=0;
+function pathStartFrame(){congestionGraphSearchesThisTick=0;sharedTreesStartedThisTick=0;pathNodesLeft=PATH_FRAME_NODES;pathNodesThisTick=0;
  pathFrameDeadline=performance.now()+PATH_FRAME_MS;pathStats.frames++;}
 function stalePathJob(j){
  const n=j.actor;
@@ -4252,6 +4333,75 @@ function navGraphPath(start,end,tree){
  }
  return cur===end.id?route:null;
 }
+// H: exception-only weighted graph alternative. Static Dijkstra caches remain
+// untouched; we never rebuild a town-wide field when congestion changes.
+let congestionGraphSearchesThisTick=0;
+function congestionWeightedSharedRoute(start,goal,begins,ends,baseline){
+ if(congestionGraphSearchesThisTick>=1)return null;
+ congestionGraphSearchesThisTick++;congestionStats.weightedGraphAttempts++;
+ const nodes=sharedNav.nodes,N=nodes.length;
+ const g=new Float64Array(N),prev=new Int32Array(N),closed=new Uint8Array(N);
+ g.fill(Infinity);prev.fill(-1);
+ const heap={hid:[],hk:[]},endPaths=new Map();
+ for(const e of ends){const finish=navPathBent(e.node,goal);
+  if(finish)endPaths.set(e.node.id,finish);}
+ if(!endPaths.size)return null;
+ for(const b of begins){const score=b.path.length+congestionRoutePenalty(b.path);
+  if(score<g[b.node.id]){g[b.node.id]=score;prev[b.node.id]=-2;
+   pathHeapPush(heap,b.node.id,score+Math.abs(b.node.x-goal.x)+Math.abs(b.node.y-goal.y));}}
+ const deadline=performance.now()+1.65;
+ let used=0,bestEnd=-1,bestScore=Infinity;
+ while(heap.hid.length&&used<340){
+  if((used&15)===0&&performance.now()>=deadline){congestionStats.weightedGraphBudgetStops++;break;}
+  const id=pathHeapPop(heap);if(closed[id])continue;closed[id]=1;used++;
+  const endPath=endPaths.get(id);
+  if(endPath){const total=g[id]+endPath.length+congestionRoutePenalty(endPath);
+   if(total<bestScore){bestEnd=id;bestScore=total;}
+   // Admissible Manhattan heuristic: first popped goal is globally optimal
+   // among this search's available goal connectors.
+   break;
+  }
+  const node=nodes[id];
+  for(const edge of node.edges){if(closed[edge.to])continue;
+   if(edge._hRevision!==congestionRevision){edge._hRevision=congestionRevision;
+    edge._hCost=congestionRoutePenalty(edge.path);}
+   const next=g[id]+edge.length+edge._hCost;
+   if(next<g[edge.to]){g[edge.to]=next;prev[edge.to]=id;
+    const other=nodes[edge.to],heur=Math.abs(other.x-goal.x)+Math.abs(other.y-goal.y);
+    pathHeapPush(heap,edge.to,next+heur);}
+  }
+ }
+ congestionStats.weightedGraphNodes+=used;
+ if(bestEnd<0||bestScore>=baseline.route.length+congestionRoutePenalty(baseline.route)-3)return null;
+ const hops=[],seen=new Set();let cur=bestEnd;
+ while(prev[cur]>=0){if(seen.has(cur))return null;seen.add(cur);
+  const from=prev[cur],edge=nodes[from].edges.find(e=>e.to===cur);
+  if(!edge)return null;hops.push(edge.path);cur=from;
+ }
+ if(prev[cur]!==-2)return null;
+ const initial=begins.find(b=>b.node.id===cur);
+ if(!initial)return null;
+ const route=[...initial.path];
+ for(let i=hops.length-1;i>=0;i--)route.push(...hops[i]);
+ route.push(...endPaths.get(bestEnd));
+ for(let i=route.length-1;i>0;i--)if(route[i].x===route[i-1].x&&route[i].y===route[i-1].y)route.splice(i,1);
+ if(route.length+congestionRoutePenalty(route)>=baseline.route.length+congestionRoutePenalty(baseline.route)-3)return null;
+ congestionStats.weightedGraphAccepted++;
+ return {status:'found',route,source:'congestion-graph',from:start,to:goal};
+}
+function congestionConsiderShared(result,start,goal,begins=null,ends=null){
+ if(!congestionOverlay.size||!result?.route?.length)return result;
+ const penalty=congestionRoutePenalty(result.route,8);
+ if(penalty<8)return result;
+ congestionStats.routePenalties++;
+ // Only build a new graph if the normal route genuinely intersects a hot tile.
+ // No weighted request outside the normal map or when the graph is unavailable.
+ if(!begins)begins=navNearbyAnchors(start,5);
+ if(!ends)ends=navNearbyAnchors(goal,5);
+ if(!begins.length||!ends.length)return result;
+ return congestionWeightedSharedRoute(start,goal,begins,ends,result)||result;
+}
+
 function sharedRouteResult(from,to,place,actor=null){
  if(place!=='town')return null;
  const start={x:Math.round(from.x),y:Math.round(from.y)},goal={x:Math.round(to.x),y:Math.round(to.y)};
@@ -4262,7 +4412,7 @@ function sharedRouteResult(from,to,place,actor=null){
  // Free-space journeys may leave the graph entirely. A validated straight/L
  // walk is cheaper and more natural than forcing a detour to street anchors.
  if(distance<=22){const direct=navPathBent(start,goal);
-  if(direct){sharedNavStats.direct++;return {status:'found',route:direct,source:'free-space',from:start,to:goal};}
+  if(direct){sharedNavStats.direct++;return congestionConsiderShared({status:'found',route:direct,source:'free-space',from:start,to:goal},start,goal);}
  }
  const begins=navNearbyAnchors(start,5),ends=navNearbyAnchors(goal,5);
  if(!begins.length||!ends.length){sharedNavStats.unreachable++;return null;}
@@ -4289,7 +4439,7 @@ function sharedRouteResult(from,to,place,actor=null){
  // cardinal and collision-checked. Long alternate paths still use local A*.
  for(let i=route.length-1;i>0;i--)if(route[i].x===route[i-1].x&&route[i].y===route[i-1].y)route.splice(i,1);
  sharedNavStats.graph++;sharedNavStats.connectors+=2;
- return {status:'found',route,source:'shared-corridor',from:start,to:goal};
+ return congestionConsiderShared({status:'found',route,source:'shared-corridor',from:start,to:goal},start,goal,begins,ends);
 }
 // All activity route requests consume an explicit result. A failed plan never
 // becomes an empty route that can be confused with physical arrival.
@@ -6502,8 +6652,109 @@ function maybeChooseLane(n){
  if(chosen.side===1)sharedNavStats.sideRight++;else sharedNavStats.sideLeft++;
  return true;
 }
+// I: bounded, distance-aware optional route reconsideration. H supplies costs;
+// existing routes keep moving until a genuinely better route is ready.
+// The temporary coordinator lives outside resident saves and never owns bodies.
+const CONGESTION_INTERRUPT_LOOKAHEAD=16;
+const congestionInterruptRecords=new Map();
+const congestionInterruptStats={probes:0,alerts:0,sharedAlternatives:0,
+ aStarRequests:0,aStarCompleted:0,aStarCancelled:0,accepted:0,rejected:0,
+ heldForMotion:0,skippedCapacity:0,peakJobs:0};
+let congestionProbesThisTick=0,congestionJobsThisTick=0,congestionEarlyRoutesThisTick=0;
+function congestionInterruptClear(){
+ for(const state of congestionInterruptRecords.values())if(state.job&&!state.job.done&&!state.job.cancelled){
+  const n=state.actor;if(n?._pathJob===state.job)cancelPathJob(n);}
+ congestionInterruptRecords.clear();
+}
+function congestionInterruptStartTick(){congestionProbesThisTick=0;congestionJobsThisTick=0;congestionEarlyRoutesThisTick=0;}
+function congestionInterruptAlert(route){
+ let total=0;
+ for(let i=0;i<Math.min(CONGESTION_INTERRUPT_LOOKAHEAD,route.length);i++){
+  const c=congestionTile('town',route[i].x,route[i].y);total+=c;
+  if(c>=7&&i<16||c>=4&&i<10||c>=3&&i<5)
+   return {distance:i+1,total,severity:c};
+ }
+ return null;
+}
+function congestionInterruptAccept(n,route,goal,origin){
+ if(!route?.length||n.place!=='town'||n._gridlockLease||gridlockPlanSourceLocked(n)||n.yieldState||
+    n._navManeuver||!n.route?.length||
+    Math.hypot(n.x-Math.round(n.x),n.y-Math.round(n.y))>.12)return false;
+ const current=n.route[n.route.length-1];
+ if(current.x!==goal.x||current.y!==goal.y)return false;
+ if(Math.hypot(n.x-origin.x,n.y-origin.y)>.3)return false;
+ const oldCost=n.route.length+congestionRoutePenalty(n.route);
+ const newCost=route.length+congestionRoutePenalty(route);
+ if(newCost>=oldCost-4||newCost>=oldCost*.93)return false;
+ if(route.some(p=>blocked(p.x,p.y,'town')))return false;
+ releaseTrafficRequest(n);
+ n.route=route;n._navManeuver=null;n._blockedStandstill=null;
+ n._navShared='congestion-interrupt';congestionInterruptStats.accepted++;
+ return true;
+}
+function congestionInterruptProbe(n){
+ const state=congestionInterruptRecords.get(n.id);
+ if(state?.job){const j=state.job;
+  if(!congestionOverlay.size||n.place!=='town'||!MOVING_PHASES.has(n.phase)||n._gridlockLease||
+     gridlockPlanSourceLocked(n)||n.yieldState||n.adventureId||n.gameId||n._seekId){
+   if(n._pathJob===j)cancelPathJob(n);
+   state.job=null;congestionInterruptStats.aStarCancelled++;return;
+  }
+  if(j.done||j.cancelled||n._pathJob!==j){
+   if(n._pathJob===j)n._pathJob=null;
+   if(!j.cancelled&&j.result?.status==='found'){
+    congestionInterruptStats.aStarCompleted++;
+    if(!congestionInterruptAccept(n,j.result.route,state.goal,state.origin))congestionInterruptStats.rejected++;
+   }else congestionInterruptStats.aStarCancelled++;
+   state.job=null;state.nextAt=dayMinutes+8;
+  }
+  return;
+ }
+ if(!congestionOverlay.size||n.place!=='town'||!MOVING_PHASES.has(n.phase)||
+    n._gridlockLease||gridlockPlanSourceLocked(n)||n.yieldState||n._navManeuver||
+    n.adventureId||n.gameId||n._seekId||!n.route?.length)return;
+ if(congestionProbesThisTick>=24)return;
+ if(state&&dayMinutes<state.nextAt)return;
+ if(n._pathJob||Math.hypot(n.x-Math.round(n.x),n.y-Math.round(n.y))>.12)return;
+ congestionProbesThisTick++;congestionInterruptStats.probes++;
+ const goal=n.route[n.route.length-1],alert=congestionInterruptAlert(n.route);
+ if(!alert){
+  if(state)state.nextAt=dayMinutes+3;
+  return;
+ }
+ // One new proactive route evaluation per processing tick is the hard
+ // overhead governor; eligibility can be reconsidered in a later tick.
+ if(congestionEarlyRoutesThisTick>=1){congestionInterruptStats.skippedCapacity++;return;}
+ congestionEarlyRoutesThisTick++;
+ const s=state||{nextAt:0};congestionInterruptRecords.set(n.id,s);
+ // Do not revisit the same congestion revision repeatedly, nor create bursts.
+ if(s.revision===congestionRevision&&dayMinutes<s.nextAt+8)return;
+ s.revision=congestionRevision;s.nextAt=dayMinutes+8;
+ congestionInterruptStats.alerts++;
+ const origin={x:Math.round(n.x),y:Math.round(n.y)};
+ // A cached/static or H-weighted graph alternative may be sufficient.
+ const shared=sharedRouteResult(n,goal,'town',n);
+ if(shared?.status==='found'&&
+    congestionInterruptAccept(n,shared.route,goal,origin)){
+  congestionInterruptStats.sharedAlternatives++;return;
+ }
+ // If no credible graph detour was found, try one low-priority A* *without*
+ // cancelling the resident's currently valid physical route.
+ if(congestionJobsThisTick>=2||pathQueueMetrics.live>=60||n._pathJob){
+  congestionInterruptStats.skippedCapacity++;return;
+ }
+ const j=newPathJob(n,goal,'town',n,false);
+ engineStats.routes++;pathStats.requested++;
+ if(j.done){if(j.result?.status==='found')congestionInterruptAccept(n,j.result.route,goal,origin);return;}
+ j.priority=0;n._pathJob=j;queuePathJob(j);
+ s.job=j;s.actor=n;s.goal={x:goal.x,y:goal.y};s.origin=origin;
+ congestionJobsThisTick++;congestionInterruptStats.aStarRequests++;
+ congestionInterruptStats.peakJobs=Math.max(congestionInterruptStats.peakJobs,congestionJobsThisTick);
+}
+
 function npcMove(n,dt){
  if(!n.route.length)return;
+ congestionInterruptProbe(n);
  // Cheap unchanged-blocker retry: the actor remains physically present, still
  // integrating needs and running the watchdog, but needn't redo every traffic,
  // collision, lane and route check while the exact same obstruction persists.
@@ -6538,7 +6789,7 @@ function npcMove(n,dt){
   // explicitly planned step. Hard walls, occupancy and tile reservations below
   // remain authoritative; no teleport, overlap or unreserved edge swap.
   const allowed=n._gridlockLease&&gridlockHandoffAllowed(n,n.place,p.x,p.y)&&
-   gridlockOperationForKey(n._gridlockLease.region)?.plan?.steps.some(step=>
+   gridlockRegions.get(n._gridlockLease.region)?.plan?.steps.some(step=>
     step.id===n.id&&step.to.x===p.x&&step.to.y===p.y) ?true:trafficMayEnter(n,p);
   const proposed=Math.min(travel,dist),nextX=n.x+dx/dist*proposed,nextY=n.y+dy/dist*proposed;
   // Checking only the waypoint center can let two interpolating walkers overlap
@@ -6615,7 +6866,7 @@ function npcMove(n,dt){
   }
   setCitizenPosition(n,n.place,nextX,nextY,'walking');travel-=step;
   if(gridlockPlanSourceLocked(n)){
-   const region=gridlockOperationForKey(n._gridlockSource.region),plan=region?.plan;
+   const region=gridlockRegions.get(n._gridlockSource.region),plan=region?.plan;
    if(plan&&!plan.sourceUsedGap&&Math.hypot(n.x-plan.blocked.x,n.y-plan.blocked.y)<.57){
     plan.sourceUsedGap=true;plan.lastProgress=dayMinutes;
     if(region.operation){region.operation.passes++;region.operation.lastProgress=dayMinutes;}
@@ -6626,7 +6877,7 @@ function npcMove(n,dt){
   n.dir=Math.abs(dx)>Math.abs(dy)?(dx>0?1:3):(dy>0?2:0);
   if(step>=dist-.0001){setCitizenPosition(n,n.place,p.x,p.y,'walking');n.route.shift();
    if(gridlockPlanSourceLocked(n)){
-    const op=gridlockOperationForKey(n._gridlockSource.region)?.operation;
+    const op=gridlockRegions.get(n._gridlockSource.region)?.operation;
     if(op){op.sourceWaypoints++;op.lastProgress=dayMinutes;gridlockStats.campaignChampionSteps++;}
    }
    trafficOnStep(n);}
@@ -6771,7 +7022,7 @@ function probeAmbientSocial(a){
 }
 function advance(minutes){
  dayMinutes+=minutes;seekRoutesThisTick=0;const tm=hoursMinutes();
- pathStartFrame();pumpPathQueue();advanceTrafficService();gridlockService();admissionService();
+ pathStartFrame();congestionInterruptStartTick();pumpPathQueue();advanceTrafficService();gridlockService();congestionOverlayService();admissionService();
  // Budget scales with simulated minutes and population: at 10x / 5000 NPCs,
  // a fixed 240-event cap would create an artificial perception/decision backlog.
  processLifeEvents(Math.max(240,Math.ceil(residents.length*minutes*1.9)));
@@ -8261,12 +8512,15 @@ if(DEBUG){
   granularTrafficStats,granularOpenStep,trafficZones,trafficCells,trafficStats,trafficStaticKind,trafficCorridorAt,trafficCorridors,trafficInitiative,trafficCacheStats,trafficTownStats,trafficTownKinds,trafficClearTownKinds,gridlockRegions,gridlockStats,gridlockObserve,gridlockService,gridlockCanDisplace,gridlockCandidates,gridlockSnapshot,gridlockFindVacancy,gridlockPlanOwners,gridlockActivePlans,gridlockAdmissionAllowed,clearGridlockService,gridlockBeginMove,gridlockAdvancePlan,gridlockEndPlan,
   gridlockReasons,gridlockHandoffs,gridlockHandoffAllowed,gridlockReserveHandoff,gridlockReleaseHandoff,
   gridlockEscalationLevel,gridlockReturnToNormal,gridlockPlanSourceLocked,
-  gridlockSchedulerStats,gridlockTrySecondary,gridlockOperationForKey,
+  gridlockSchedulingReady,gridlockScheduleWait,gridlockScheduleAdmit,
+  gridlockTrySecondOperation,
   gridlockWaveClaims,gridlockCampaignCleared,gridlockCampaignNextWave,gridlockHoldParticipant,
   trafficSlot,reserveTrafficHorizon,trafficReservationConflict,
   registerTrafficRequest,releaseTrafficRequest,trafficGrant,trafficMayEnter,trafficYieldToPocket,trafficLocalStats,trafficLocalRoute,
   trafficInvariantErrors,clearTrafficService,
   sharedNav,sharedNavStats,buildSharedNavigation,sharedRouteResult,navCorridorWidth,
+  congestionOverlay,congestionStats,congestionTile,congestionRoutePenalty,congestionSignal,congestionOverlayService,congestionOverlayClear,congestionConsiderShared,
+  congestionInterruptRecords,congestionInterruptStats,congestionInterruptAlert,congestionInterruptProbe,congestionInterruptClear,
   invalidateSharedNavigation,navNearbyAnchors,navPathBent,navCrossSection,maybeChooseLane,navLaneCandidate,navLocalLoad,
   registerIdle,pendingDecisionGenerations,lifeEvents,lifeMetrics,physicalTickCitizens,citizenRenderTile,
   scheduleActivityWake,scheduleSocialWake,processLifeEvents,integrateNeeds,predictedSleepDuration,
