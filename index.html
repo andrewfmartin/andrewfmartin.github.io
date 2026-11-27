@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#213b37" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Little Lives — 10,000 Resident Pet Project (RC1 Lab)</title>
+<title>Little Lives — Town Scale R1 AB (Project Baseline)</title>
 <style>
 :root{--ink:#243734;--paper:#fff9e8;--border:#293d36;--gold:#ffd66e;--green:#8dc69a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -214,9 +214,10 @@ const CROWD_LAB_PRESETS=[250,500,1000,2000,5000,10000];
 const CROWD_LAB_QUERY=Number(new URLSearchParams(location.search).get('population'));
 const CROWD_LAB_POPULATION=CROWD_LAB_PRESETS.includes(CROWD_LAB_QUERY)?CROWD_LAB_QUERY:10000;
 // Independent v0.8.3.1.2 release-family saves; the v0.8.3.1.1g stable game and test saves are untouched.
-const CROWD_LAB_SAVE_PREFIX='little-lives-v08312-pet10k-'+RECOVERY_GLOBAL_CAP+'slots-'+RECOVERY_STARTS_PER_TICK+'starts-crowdlab-';
+const TOWN_SCALE_SIZE=[3,5,7].includes(Number(RECOVERY_SWEEP_PARAMS.get('districts')))?Number(RECOVERY_SWEEP_PARAMS.get('districts')):3;
+const CROWD_LAB_SAVE_PREFIX='little-lives-town-scale-r1-'+TOWN_SCALE_SIZE+'x'+TOWN_SCALE_SIZE+'-ab-'+RECOVERY_GLOBAL_CAP+'slots-'+RECOVERY_STARTS_PER_TICK+'starts-crowdlab-';
 const CROWD_LAB_SAVE_KEY=CROWD_LAB_SAVE_PREFIX+CROWD_LAB_POPULATION;
-const TILE=32, MW=192, MH=192, IW=18, IH=13, SAVE=CROWD_LAB_SAVE_KEY;
+const TILE=32, MW=TOWN_SCALE_SIZE*64, MH=TOWN_SCALE_SIZE*64, IW=18, IH=13, SAVE=CROWD_LAB_SAVE_KEY;
 const WORLD_CHUNK=64, WORLD_SEED=702;
 const WORLD_CHUNK_AREA=WORLD_CHUNK*WORLD_CHUNK;
 // Geographic mip sizes double with each tier. Only visual fidelity varies; the world and citizens do not.
@@ -242,10 +243,18 @@ const DISTRICT_SPECS=[
 ];
 const districts=DISTRICT_SPECS.map(([id,name,kind],i)=>Object.freeze({id,name,kind,gx:i%3,gy:Math.floor(i/3),
  x:i%3*DISTRICT_SIZE,y:Math.floor(i/3)*DISTRICT_SIZE,w:DISTRICT_SIZE,h:DISTRICT_SIZE}));
+// Original districts retain their coordinates and IDs. New authored districts are appended.
+for(let gy=0;gy<TOWN_SCALE_SIZE;gy++)for(let gx=0;gx<TOWN_SCALE_SIZE;gx++){
+ if(gx<3&&gy<3)continue;
+ const id=`extension-${gx}-${gy}`;
+ districts.push(Object.freeze({id,name:`Willowbrook ${gx+1}-${gy+1}`,kind:'residential',gx,gy,x:gx*DISTRICT_SIZE,y:gy*DISTRICT_SIZE,w:DISTRICT_SIZE,h:DISTRICT_SIZE}));
+}
 const districtById=new Map(districts.map(d=>[d.id,d]));
+const districtGrid=new Map();for(const d of districts){let col=districtGrid.get(d.gx);if(!col)districtGrid.set(d.gx,col=new Map());col.set(d.gy,d);}
+const districtLookup=(gx,gy)=>districtGrid.get(gx)?.get(gy)||null;
 function districtAt(x,y){const dx=Math.floor(x/DISTRICT_SIZE),dy=Math.floor(y/DISTRICT_SIZE);
- return dx>=0&&dx<3&&dy>=0&&dy<3?districts[dy*3+dx]:null;}
-const TOWN_PLAN={version:'willowbrook-v08',x:0,y:0,width:MW,height:MH,chunkSize:DISTRICT_SIZE,center:{x:96,y:96}};
+ return districtLookup(dx,dy);}
+const TOWN_PLAN={version:TOWN_SCALE_SIZE===3?'willowbrook-v08':'willowbrook-v08-scale-'+TOWN_SCALE_SIZE,x:0,y:0,width:MW,height:MH,chunkSize:DISTRICT_SIZE,center:{x:96,y:96}};
 const LEGACY_BUILDINGS=[
  {id:'maple',name:'Maple Cottage',type:'home',x:8,y:8,w:9,h:8,roof:'#c97561',wall:'#f5d9a1',doorSide:'bottom'},
  {id:'blue',name:'Bluebell House',type:'home',x:72,y:8,w:9,h:8,roof:'#608bb2',wall:'#eee0b8',doorSide:'bottom'},
@@ -287,7 +296,9 @@ for(const d of districts.filter(d=>d.kind==='residential')){
    type:'home',x,y,w:9,h:8,roof,wall,doorSide:'bottom',district:d.id,capacity:5});
  }
 }
-const buildings=[...LEGACY_BUILDINGS,...MUNICIPAL_BUILDINGS,...plannedHomes];
+// Extend authored content here. Existing stable IDs and type templates remain authoritative.
+const EXTRA_BUILDINGS=[];
+const buildings=[...LEGACY_BUILDINGS,...MUNICIPAL_BUILDINGS,...plannedHomes,...EXTRA_BUILDINGS];
 // Housing assignments are real but intentionally overcrowded in this isolated test.
 // Ordinary releases retain their original 5-person home limits.
 // Pet-project housing assignments only; physical interior dimensions remain unchanged.
@@ -296,18 +307,22 @@ for(const b of buildings)if(b.type==='home')b.capacity=LAB_HOME_CAPACITY;
 // Stable ID is *not* building type. Activities query capabilities and may select any
 // building of a type; existing save references keep their established IDs.
 const buildingRegistry=new Map();
-const buildingTypeRegistry=new Map();
+const buildingTypeRegistry=new Map(),buildingCapabilityRegistry=new Map();
 function buildingCapabilities(b){return b.capabilities||({home:['sleep','cook','eat','clean','hygiene'],cafe:['coffee','food','work'],
  market:['shopping','work'],office:['work','administration'],library:['read','work'],government:['public-meetings','work'],
  court:['hearings','work'],justice:['holding','work'],fire:['emergency','work'],assessor:['tax-review','work'],
  bank:['banking','work'],church:['gathering','quiet','work'],shop:['shopping','work'],utilities:['maintenance','work'],
  workshop:['repairs','work'],community:['garden','meetings','work']}[b.type]||['visit']);}
 for(const b of buildings){b.capabilities=buildingCapabilities(b);b.district=b.district||districtAt(b.x+b.w/2,b.y+b.h/2)?.id||'outer';
- b.interior=b.interior||{width:IW,height:IH};buildingRegistry.set(b.id,b);
+ b.interior=b.interior||{width:IW,height:IH};
+ if(buildingRegistry.has(b.id))throw new Error('Duplicate building ID: '+b.id);
+ if(![b.x,b.y,b.w,b.h].every(Number.isSafeInteger)||b.w<3||b.h<3||!['top','bottom'].includes(b.doorSide))throw new Error('Invalid building geometry: '+b.id);
+ b.registryOrder=buildingRegistry.size;buildingRegistry.set(b.id,b);
+ for(const capability of new Set(b.capabilities)){let group=buildingCapabilityRegistry.get(capability);if(!group)buildingCapabilityRegistry.set(capability,group=[]);group.push(b);}
  if(!buildingTypeRegistry.has(b.type))buildingTypeRegistry.set(b.type,[]);
  buildingTypeRegistry.get(b.type).push(b);
 }
-const buildingsWith=(capability)=>buildings.filter(b=>b.capabilities.includes(capability));
+const buildingsWith=(capability)=>(buildingCapabilityRegistry.get(capability)||[]).slice();
 const buildingOfType=(type)=>buildingTypeRegistry.get(type)||[];
 const legacyPlaza={left:25,right:49,top:18,bottom:34};
 
@@ -598,17 +613,20 @@ function freshResident(id,home,job){
  seedSecrets(n);return n;
 }
 function appendPermanentResidents(target=DEFAULT_TOWN_RESIDENTS,oldExtras=[],oldVersion=5){
- const homes=buildingOfType('home'),occupationPlaces=buildings.filter(b=>b.capabilities.includes('work')&&b.type!=='home');
+ const homes=buildingOfType('home'),occupationPlaces=buildingsWith('work').filter(b=>b.type!=='home');
  const counts=new Map(),staff=new Map();for(const n of residents){if(n.visitor)continue;
   counts.set(n.home,(counts.get(n.home)||0)+1);if(n.job)staff.set(n.job,(staff.get(n.job)||0)+1);}
  const targetTotal=populationTarget(target);
+ const available=homes.filter(b=>(counts.get(b.id)||0)<(b.capacity||5));
+ const work=occupationPlaces.filter(b=>(staff.get(b.id)||0)<(b.type==='office'?5:3));
  let permanentCount=residents.reduce((sum,n)=>sum+(!n.visitor?1:0),0);
  while(permanentCount<targetTotal){
-  const id=residents.length,available=homes.filter(b=>(counts.get(b.id)||0)<(b.capacity||5));if(!available.length)break;
-  const house=available[(id*17+7)%available.length];counts.set(house.id,(counts.get(house.id)||0)+1);
-  const work=occupationPlaces.filter(b=>(staff.get(b.id)||0)<(b.type==='office'?5:3));
-  const chosen=work.length&&rnd(id,50)>.12?work[(id*11+5)%work.length]:null;
-  const job=chosen?.id||null;if(job)staff.set(job,(staff.get(job)||0)+1);
+  const id=residents.length;if(!available.length)break;
+  const houseIndex=(id*17+7)%available.length,house=available[houseIndex];counts.set(house.id,(counts.get(house.id)||0)+1);
+  if(counts.get(house.id)>=(house.capacity||5))available.splice(houseIndex,1);
+  const workIndex=work.length?(id*11+5)%work.length:-1;
+  const chosen=work.length&&rnd(id,50)>.12?work[workIndex]:null;
+  const job=chosen?.id||null;if(job){staff.set(job,(staff.get(job)||0)+1);if(staff.get(job)>=(chosen.type==='office'?5:3))work.splice(workIndex,1);}
   const n=freshResident(id,house.id,job),saved=oldExtras[id-ORIGINAL_ROSTER_LENGTH];
    // Household-relative positions, not global ID modulo arithmetic. The final
    // portal landing and spatial index remain authoritative for collision safety.
@@ -1419,7 +1437,29 @@ async function bootGame(){
 // chunk is a canonical, walkable meadow; its terrain exists without an allocation.
 // Sparse authored geometry and edited tiles live in 64x64 Uint8Array chunks.
 const worldChunks=new Map(), worldEdits=new Map(), indoorSolid=Object.create(null);
-const staticBuildingsByChunk=new Map();
+const staticBuildingsByChunk=new Map(),staticDecorByChunk=new Map();
+const buildingScaleStats={queries:0,bucketVisits:0,buildingCandidates:0,decorCandidates:0,doorCandidates:0,miniBuilds:0};
+function indexStaticRect(index,obj,x0,y0,x1,y1){
+ for(let cx=Math.floor(x0/WORLD_CHUNK);cx<=Math.floor(x1/WORLD_CHUNK);cx++)for(let cy=Math.floor(y0/WORLD_CHUNK);cy<=Math.floor(y1/WORLD_CHUNK);cy++){
+  let list=nestedGet(index,cx,cy);if(!list)list=nestedSet(index,cx,cy,[]);list.push(obj);
+ }
+}
+// Iterate local cells for small views; for enormous/sparse views enumerate only existing columns/cells.
+function staticRange(index,x0,y0,x1,y1,isBuilding){
+ const a=Math.floor(x0/WORLD_CHUNK),b=Math.floor(y0/WORLD_CHUNK),c=Math.floor(x1/WORLD_CHUNK),d=Math.floor(y1/WORLD_CHUNK),out=new Set();
+ buildingScaleStats.queries++;
+ const visit=list=>{buildingScaleStats.bucketVisits++;if(list)for(const o of list){
+  if(isBuilding)buildingScaleStats.buildingCandidates++;else buildingScaleStats.decorCandidates++;
+  const w=isBuilding?o.w:o.kind==='bench'?2:1,h=isBuilding?o.h:2;
+  if(o.x+w>=x0&&o.x<=x1&&o.y+h>=y0&&o.y<=y1)out.add(o);
+ }};
+ if((c-a+1)*(d-b+1)<=Math.max(16,index.size*8)){
+  for(let cx=a;cx<=c;cx++)for(let cy=b;cy<=d;cy++)visit(nestedGet(index,cx,cy));
+ }else for(const [cx,col] of index){if(cx<a||cx>c)continue;for(const [cy,list] of col)if(cy>=b&&cy<=d)visit(list);}
+ return [...out].sort((u,v)=>(u.registryOrder??u.decorOrder)-(v.registryOrder??v.decorOrder));
+}
+const buildingsInBounds=(x0,y0,x1,y1)=>staticRange(staticBuildingsByChunk,x0,y0,x1,y1,true);
+const decorInBounds=(x0,y0,x1,y1)=>staticRange(staticDecorByChunk,x0,y0,x1,y1,false);
 function nestedGet(root,x,y){return root.get(x)?.get(y);}
 function nestedSet(root,x,y,value){let col=root.get(x);if(!col){col=new Map();root.set(x,col);}col.set(y,value);return value;}
 function chunkCoords(x,y){
@@ -1440,19 +1480,18 @@ function addWorldSolid(x,y,w=1,h=1){
 }
 // Planned district boundaries are geographic, NOT fences; residents may cross freely.
 for(const b of buildings){
+ if(b.x<0||b.y<0||b.x+b.w>MW||b.y+b.h>MH)throw new Error('Building outside authored districts: '+b.id);
+ const overlap=buildingsInBounds(b.x,b.y,b.x+b.w,b.y+b.h).find(o=>o.x<b.x+b.w&&o.x+o.w>b.x&&o.y<b.y+b.h&&o.y+o.h>b.y);
+ if(overlap)throw new Error('Overlapping buildings: '+b.id+' and '+overlap.id);
  addWorldSolid(b.x,b.y,b.w,b.h);
- const x0=Math.floor((b.x-2)/WORLD_CHUNK),x1=Math.floor((b.x+b.w+2)/WORLD_CHUNK);
- const y0=Math.floor((b.y-2)/WORLD_CHUNK),y1=Math.floor((b.y+b.h+2)/WORLD_CHUNK);
- for(let cx=x0;cx<=x1;cx++)for(let cy=y0;cy<=y1;cy++){
-  let nearby=nestedGet(staticBuildingsByChunk,cx,cy);
-  if(!nearby)nearby=nestedSet(staticBuildingsByChunk,cx,cy,[]);
-  nearby.push(b);
- }
+ indexStaticRect(staticBuildingsByChunk,b,b.x-3,b.y-3,b.x+b.w+3,b.y+b.h+3);
 }
+for(let i=0;i<townDecor.length;i++){const d=townDecor[i];d.decorOrder=i;indexStaticRect(staticDecorByChunk,d,d.x-3,d.y-3,d.x+4,d.y+4);}
 // A fountain, a pond, and trees are real obstacles, not merely painted scenery.
 addWorldSolid(94,94,3,3);
 for(let y=151;y<=171;y++)for(let x=19;x<=45;x++)if(pondAt(x,y))addWorldSolid(x,y);
 for(const d of townDecor)if(d.solid){if(d.kind==='bench')addWorldSolid(d.x,d.y,2,1);else addWorldSolid(d.x,d.y);}
+for(const b of buildings){if(blocked(b.cx,b.entryY,'town'))throw new Error('Blocked exterior entrance: '+b.id);}
 function addSolid(map,stride,x,y,w=1,h=1){
  for(let yy=y;yy<y+h;yy++)for(let xx=x;xx<x+w;xx++)map[yy*stride+xx]=1;
 }
@@ -1515,7 +1554,8 @@ function forgetRenderEntry(entry){
  column.delete(entry.cy);if(!column.size)rows.delete(entry.cx);
  if(!rows.size)renderCaches.delete(entry.level);
  renderEntries.delete(entry);renderCacheBytes-=entry.bytes;
- // Releasing the canvas reference makes its backing bitmap eligible for collection.
+ // Explicitly release the backing store; do not wait for the JS wrapper's GC.
+ entry.image.width=0;entry.image.height=0;
  return true;
 }
 function keepRenderEntry(entry){
@@ -1527,7 +1567,7 @@ function keepRenderEntry(entry){
  if(!col){col=new Map();live.set(entry.cx,col);}
  col.set(entry.cy,entry);renderEntries.add(entry);renderCacheBytes+=entry.bytes;
 }
-function clearRenderCache(){renderCaches.clear();renderEntries.clear();renderCacheBytes=0;}
+function clearRenderCache(){for(const e of [...renderEntries])forgetRenderEntry(e);}
 function invalidateRenderNearTile(x,y){
  // Affected art can bleed by two tiles. Invalidate every materialized geographic tier.
  for(const level of [...renderCaches.keys()]){
@@ -1601,10 +1641,11 @@ function blocked(x,y,place){
 const furnitureSlots=new Map(),furnitureByPlace=new Map();
 // Physical objects and their relationships are distinct from the activity scheduler.
 // Resources describe *exclusive furniture footprints*, not walkability or motivations.
-const furnitureObjects=new Map(),workstationLinks=new Map();
+const furnitureObjects=new Map(),furnitureObjectsByPlace=new Map(),workstationLinks=new Map();
 function addFurnitureObject(place,id,kind,x,y,w,h,facing,parts=null){
  const object={id:place+':'+id,place,kind,x,y,w,h,facing,parts};
- furnitureObjects.set(object.id,object);return object;
+ furnitureObjects.set(object.id,object);
+ let list=furnitureObjectsByPlace.get(place);if(!list)furnitureObjectsByPlace.set(place,list=[]);list.push(object);return object;
 }
 function addFurnitureSlot(place,id,kind,x,y,ax,ay,facing,activities,options={}){
  const slot={id:place+':'+id,place,kind,x,y,approach:{x:ax,y:ay},facing,activities,
@@ -2176,11 +2217,15 @@ function reserveTile(n,spot){
  n.reservedTile={pn,x,y};return true;
 }
 function occupiedAt(n,place,x,y,limit=.68){
- const pn=pnum(place),x0=Math.floor((x-2)/CELL),x1=Math.floor((x+2)/CELL),y0=Math.floor((y-2)/CELL),y1=Math.floor((y+2)/CELL);
+ // Same collision predicate and first-hit order; omit buckets outside the query's radius.
+ // Keep the legacy two-tile scan ceiling for any larger caller (current callers <=1).
+ const radius=Math.min(2,Math.abs(limit)),limit2=limit*limit;
+ const cols=spatial.get(pnum(place));if(!cols)return null;
+ const x0=Math.floor((x-radius)/CELL),x1=Math.floor((x+radius)/CELL),y0=Math.floor((y-radius)/CELL),y1=Math.floor((y+radius)/CELL);
  for(let cy=y0;cy<=y1;cy++)for(let cx=x0;cx<=x1;cx++){
-  const bucket=spatialBucket(pn,cx,cy);if(!bucket)continue;
+  const bucket=cols.get(cx)?.get(cy);if(!bucket)continue;
   for(const o of bucket)if(o.id!==n.id&&o.place===place&&(!o.visitor||o.active)&&
-    (o.x-x)*(o.x-x)+(o.y-y)*(o.y-y)<limit*limit)return o;
+    (o.x-x)*(o.x-x)+(o.y-y)*(o.y-y)<limit2)return o;
  }
  return null;
 }
@@ -2806,6 +2851,108 @@ function gridlockSnapshot(place,x,y,radius=10){
 }
 // A vacancy wave is computed only inside a bounded, indexed neighborhood.
 // Planning never moves an NPC and does not assume occupancy remains unchanged.
+// Project 10K dispersal experiment: score only already-found comparable legal options.
+// No persistent occupancy cache, new route search, or change to movement authority.
+const DISPERSAL_A=2,DISPERSAL_B=1;
+const DISPERSAL_LIVE_CAP=384,DISPERSAL_BFS_CAP=384;
+let dispersalLiveLeft=DISPERSAL_LIVE_CAP,dispersalBfsLeft=DISPERSAL_BFS_CAP;
+const dispersalStats={recoveryCalls:0,recoveryTies:0,recoveryChanged:0,trafficCalls:0,trafficTies:0,trafficChanged:0,
+ liveProbes:0,bfsProbes:0,budgetSkips:0,claimRejects:0,recoveryGain:0,trafficGain:0};
+function dispersalReset(){dispersalLiveLeft=DISPERSAL_LIVE_CAP;dispersalBfsLeft=DISPERSAL_BFS_CAP;}
+// Read-only claim inspection. Never calls trafficMayEnter/grant or mutates an owner.
+function dispersalClaimClear(n,place,from,to,region=null,slotOffset=1){
+ const key=trafficTileKey(to.x,to.y),hold=gridlockHandoffs.get(gridlockHandoffTile(place,to.x,to.y));
+ if(hold&&hold.region!==region&&!hold.ids.has(n.id))return false;
+ const owner=reservationOwner(place,to.x,to.y);if(owner!==undefined&&owner!==n.id)return false;
+ const z=trafficZoneAt(place,to.x,to.y);if(!z)return true;
+ const pass=z.passage.get(key);if(pass!==undefined&&pass!==n.id)return false;
+ const t=trafficSlot()+slotOffset,own=z.timeSlots.get(`${t}:${key}`),rev=z.edges.get(`${t}:${key}>${trafficTileKey(from.x,from.y)}`);
+ return (own===undefined||own===n.id)&&(rev===undefined||rev===n.id);
+}
+function dispersalFree(n,place,from,x,y,excluded,region){
+ if(dispersalLiveLeft<=0)return null;
+ dispersalLiveLeft--;dispersalStats.liveProbes++;
+ if(excluded.has(trafficTileKey(x,y))||blocked(x,y,place)||occupiedAt(n,place,x,y,.85))return false;
+ return dispersalClaimClear(n,place,from,{x,y},region);
+}
+// Directional rays: at most 12 tile probes. Connected score: up to 12 reachable
+// free tiles within three steps, at most 48 probes. Saturation is intentional.
+// All inbound chain/approach cells are excluded: count onward space, not retreat.
+function dispersalLiveScore(n,place,start,excluded,kind,region=null){
+ if(kind===1){let score=0;
+  for(const [dx,dy] of PATH_DIRECTIONS){let prev=start;
+   for(let d=1;d<=3;d++){const x=start.x+dx*d,y=start.y+dy*d,v=dispersalFree(n,place,prev,x,y,excluded,region);
+    if(v===null)return null;if(!v)break;score++;prev={x,y};}
+  }return score;
+ }
+ const seen=new Set([trafficTileKey(start.x,start.y)]),q=[{x:start.x,y:start.y,d:0}];let score=0;
+ for(let i=0;i<q.length&&score<12;i++){const p=q[i];if(p.d>=3)continue;
+  for(const [dx,dy] of PATH_DIRECTIONS){const x=p.x+dx,y=p.y+dy,k=trafficTileKey(x,y);if(seen.has(k))continue;
+   seen.add(k);const ok=dispersalFree(n,place,p,x,y,excluded,region);if(ok===null)return null;if(!ok)continue;
+   q.push({x,y,d:p.d+1});if(++score>=12)break;
+  }
+ }return score;
+}
+function dispersalRecoveryScore(c,region,source,routeTiles,avoidTiles){
+ const n=residents[c.steps[0].id];if(!n)return null;
+ // Alternate chains must not introduce a foreign handoff or a new contested
+ // terminal. The original atomic commit still validates the chosen wave.
+ for(const step of c.steps)for(const pos of [step.from,step.to]){
+  const hold=gridlockHandoffs.get(gridlockHandoffTile(region.place,pos.x,pos.y));
+  if(hold&&hold.region!==region.key)return null;
+ }
+ if(!dispersalClaimClear(n,region.place,c.steps[0].from,c.end,region.key))return null;
+ const excluded=new Set([...(routeTiles||[]),...(avoidTiles||[]),trafficTileKey(source.n.x,source.n.y)]);
+ for(const step of c.steps){excluded.add(trafficTileKey(step.from.x,step.from.y));excluded.add(trafficTileKey(step.to.x,step.to.y));}
+ return dispersalLiveScore(n,region.place,c.end,excluded,DISPERSAL_A,region.key);
+}
+function dispersalRecoveryPick(found,best,bestScore,region,source,routeTiles,avoidTiles){
+ dispersalStats.recoveryCalls++;if(found.length<2)return best;
+ const tied=found.filter(c=>{let s=c.steps.length;if(routeTiles)for(const [dx,dy] of PATH_DIRECTIONS){
+  if(routeTiles.has(trafficTileKey(c.end.x+dx,c.end.y+dy))){s+=1.5;break;}}return s===bestScore&&c.steps.length===best.steps.length;});
+ if(tied.length<2)return best;dispersalStats.recoveryTies++;
+ if(dispersalLiveLeft<48*tied.length){dispersalStats.budgetSkips++;return best;}
+ const original=dispersalRecoveryScore(best,region,source,routeTiles,avoidTiles);if(original===null)return best;
+ let chosen=best,score=original;
+ for(const c of tied){if(c===best)continue;const v=dispersalRecoveryScore(c,region,source,routeTiles,avoidTiles);
+  if(v===null)continue;if(v>score){chosen=c;score=v;}}
+ if(chosen!==best){dispersalStats.recoveryChanged++;dispersalStats.recoveryGain+=score-original;}return chosen;
+}
+function dispersalSideRoute(q,node){const route=[];let cur=node.index;
+ while(cur>0){route.unshift({x:q[cur].x,y:q[cur].y});cur=q[cur].parent;}return route;}
+function dispersalSideSafe(n,route){let prev={x:Math.round(n.x),y:Math.round(n.y)};
+ for(let i=0;i<route.length;i++){const p=route[i];if(!dispersalClaimClear(n,n.place,prev,p,null,i+1))return false;prev=p;}return true;}
+function dispersalBfsScore(start,excluded,reachable){
+ const seen=new Set([trafficTileKey(start.x,start.y)]),q=[{x:start.x,y:start.y,d:0}];let score=0;
+ for(let i=0;i<q.length&&score<12;i++){const p=q[i];if(p.d>=3)continue;
+  for(const [dx,dy] of PATH_DIRECTIONS){const x=p.x+dx,y=p.y+dy,k=trafficTileKey(x,y);if(seen.has(k))continue;
+   if(dispersalBfsLeft<=0)return null;dispersalBfsLeft--;dispersalStats.bfsProbes++;
+   seen.add(k);if(excluded.has(k)||!reachable.has(k))continue;
+   q.push({x,y,d:p.d+1});if(++score>=12)break;
+  }
+ }return score;
+}
+function dispersalTrafficPick(n,other,q,options){
+ dispersalStats.trafficCalls++;if(options.length<2)return;
+ const first=options[0],distance=p=>Math.abs(p.x-other.x)+Math.abs(p.y-other.y);
+ // Exact route depth and equivalent original preference (<= .35). No loss
+ // of required separation; allow at most .2 difference in measured separation.
+ const tied=options.slice(0,8).filter(c=>c.node.depth===first.node.depth&&c.score<=first.score+.35&&distance(c.node)>=distance(first.node)-.2).slice(0,3);
+ if(tied.length<2)return;dispersalStats.trafficTies++;
+ const budget=DISPERSAL_B===1?dispersalBfsLeft:dispersalLiveLeft;
+ if(budget<48*tied.length){dispersalStats.budgetSkips++;return;}
+ const reachable=DISPERSAL_B===1?new Set(q.map(p=>trafficTileKey(p.x,p.y))):null;
+ const score=c=>{const route=dispersalSideRoute(q,c.node);
+  if(!dispersalSideSafe(n,route)){dispersalStats.claimRejects++;return null;}
+  const excluded=new Set(route.map(p=>trafficTileKey(p.x,p.y)));excluded.add(trafficTileKey(n.x,n.y));
+  return DISPERSAL_B===1?dispersalBfsScore(c.node,excluded,reachable):dispersalLiveScore(n,n.place,c.node,excluded,2);
+ };
+ const original=score(first);if(original===null)return;
+ let chosen=first,best=original;
+ for(const c of tied){if(c===first)continue;const v=score(c);if(v!==null&&v>best){best=v;chosen=c;}}
+ if(chosen!==first){options.splice(options.indexOf(chosen),1);options.unshift(chosen);dispersalStats.trafficChanged++;dispersalStats.trafficGain+=best-original;}
+}
+
 function gridlockFindVacancy(region,source,radius=GRIDLOCK_PLAN_RADIUS,
  maxNodes=GRIDLOCK_MAX_SEARCH_NODES,maxChain=GRIDLOCK_MAX_CHAIN,opts=null){
  // opts (lookahead only): root (tile to clear, default route[0]), avoidTiles /
@@ -2887,6 +3034,7 @@ function gridlockFindVacancy(region,source,radius=GRIDLOCK_PLAN_RADIUS,
     if(routeTiles.has(trafficTileKey(c.end.x+dx,c.end.y+dy))){score+=1.5;break;}
    if(score<bestScore){best=c;bestScore=score;}
   }
+  if(DISPERSAL_A)best=dispersalRecoveryPick(found,best,bestScore,region,source,routeTiles,avoidTiles);
   if(found.length>1)gridlockStats.lookaheadCandidates+=found.length;
   region.lastFailureReason=null;
   return {steps:best.steps,sourceId:source.n.id,sourceIntent:source.n.task?.kind||null,
@@ -3887,6 +4035,7 @@ function sideStep(n,other){if(gridlockPlanSourceLocked(n))return false;
   }
  }
  options.sort((a,b)=>a.score-b.score);
+ if(DISPERSAL_B)dispersalTrafficPick(n,other,q,options);
  for(const {node} of options.slice(0,8)){
   // The BFS parent links already prove a cardinal, statically navigable path.
   // Retain the actual steps instead of rerunning global A* on every pocket.
@@ -4483,8 +4632,14 @@ function buildSharedNavigation(){
  // to the grid supplies valid building approach geometry when possible.
  for(const b of buildings){
   const door=navAddNode(b.cx,b.entryY);if(!door)continue;
-  const candidates=[...grid.values()].filter(n=>Math.abs(n.x-door.x)+Math.abs(n.y-door.y)<=NAV_MAX_CONNECTION)
-   .sort((a,b)=>Math.abs(a.x-door.x)+Math.abs(a.y-door.y)-Math.abs(b.x-door.x)-Math.abs(b.y-door.y));
+  const candidates=[];
+  const x0=Math.floor((door.x-NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET),x1=Math.floor((door.x+NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET);
+  const y0=Math.floor((door.y-NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET),y1=Math.floor((door.y+NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET);
+  for(let cy=y0;cy<=y1;cy++)for(let cx=x0;cx<=x1;cx++)for(const id of sharedNav.buckets.get(`${cx}:${cy}`)||[]){
+   const n=sharedNav.nodes[id];buildingScaleStats.doorCandidates++;
+   if(grid.get(n.key)===n&&Math.abs(n.x-door.x)+Math.abs(n.y-door.y)<=NAV_MAX_CONNECTION)candidates.push(n);
+  }
+  candidates.sort((a,b)=>Math.abs(a.x-door.x)+Math.abs(a.y-door.y)-Math.abs(b.x-door.x)-Math.abs(b.y-door.y)||a.id-b.id);
   let linked=0;for(const n of candidates){if(linked>=3)break;
    const path=navPathBent(door,n);if(navConnect(door,n,path))linked++;
   }
@@ -4536,7 +4691,9 @@ function navTree(goal){
   }
  }
  tree={dist,next};sharedNav.trees.set(goal.id,tree);sharedNavStats.treeBuilds++;
- if(sharedNav.trees.size>NAV_TREE_CAP)sharedNav.trees.delete(sharedNav.trees.keys().next().value);
+ // Limit retained typed-array bytes as well as entry count as the graph grows.
+ const treeCap=Math.max(1,Math.min(NAV_TREE_CAP,Math.floor(8*1024*1024/Math.max(1,N*12))));
+ while(sharedNav.trees.size>treeCap)sharedNav.trees.delete(sharedNav.trees.keys().next().value);
  return tree;
 }
 function navGraphPath(start,end,tree){
@@ -7239,7 +7396,7 @@ function probeAmbientSocial(a){
  if(examined>ambientSearchStats.maxDrawn)ambientSearchStats.maxDrawn=examined;
 }
 function advance(minutes){
- dayMinutes+=minutes;seekRoutesThisTick=0;const tm=hoursMinutes();
+ dayMinutes+=minutes;dispersalReset();seekRoutesThisTick=0;const tm=hoursMinutes();
  pathStartFrame();congestionInterruptStartTick();pumpPathQueue();advanceTrafficService();gridlockService();congestionOverlayService();admissionService();
  // Budget scales with simulated minutes and population: at 10x / 5000 NPCs,
  // a fixed 240-event cap would create an artificial perception/decision backlog.
@@ -7382,7 +7539,7 @@ function boundCamera(){
  camera.y=hh*2>=h?h/2:clamp(camera.y,hh,h-hh);
 }
 function zoomTo(newZoom,pixelX=screenW/2,pixelY=screenH/2){
- let old=camera.zoom;newZoom=clamp(newZoom,scene==='town'?.045:.52,2.8);
+ let old=camera.zoom;newZoom=clamp(newZoom,scene==='town'?Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))):.52,2.8);
  camera.x+=(pixelX-screenW/2)*(1/old-1/newZoom);
  camera.y+=(pixelY-screenH/2)*(1/old-1/newZoom);
  camera.zoom=newZoom;boundCamera();
@@ -7392,13 +7549,13 @@ function showWholeTown(){
  following=null;followingScene=null;
  camera.x=MW*TILE/2;camera.y=MH*TILE/2;
  camera.zoom=Math.min((screenW-28)/(MW*TILE),(screenH-28)/(MH*TILE));
- camera.zoom=clamp(camera.zoom,.045,2.8);
+ camera.zoom=clamp(camera.zoom,Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))),2.8);
  lastTownCamera={...camera};boundCamera();
  showNotice('Whole town · Pinch or tap + to zoom in');
 }
 function resetCameraTo(n){scene=n.place;updateSceneTag();camera.x=tiles(n.x+.5);camera.y=tiles(n.y+.5);boundCamera();}
 function updateSceneTag(){tag.textContent=scene==='town'?'⛲ Lantern Square':`⌂ ${byId[scene]?.name||'Inside'}`;$('townBtn').textContent=scene==='town'?'▦ All':'← Town';$('mapCaption').textContent=scene==='town'?'WILLOWBROOK TOWN':'TAP TO GO OUT';}
-function setScene(s){if(scene==='town'&&s!=='town')lastTownCamera={...camera};scene=s;updateSceneTag();following=null;followingScene=null;selection=null;closeSheet();if(scene==='town'){camera.x=lastTownCamera.x;camera.y=lastTownCamera.y;camera.zoom=clamp(lastTownCamera.zoom,.045,1.4);}else{const {width:rw,height:rh}=interiorDimensions(scene);camera.x=tiles(rw/2);camera.y=tiles(rh/2);camera.zoom=1.22;}boundCamera();}
+function setScene(s){if(scene==='town'&&s!=='town')lastTownCamera={...camera};scene=s;updateSceneTag();following=null;followingScene=null;selection=null;closeSheet();if(scene==='town'){camera.x=lastTownCamera.x;camera.y=lastTownCamera.y;camera.zoom=clamp(lastTownCamera.zoom,Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))),1.4);}else{const {width:rw,height:rh}=interiorDimensions(scene);camera.x=tiles(rw/2);camera.y=tiles(rh/2);camera.zoom=1.22;}boundCamera();}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));}
 function stroke(x,y,w,h,c,t=2){ctx.strokeStyle=c;ctx.lineWidth=t;ctx.strokeRect(Math.round(x)+.5,Math.round(y)+.5,Math.round(w)-1,Math.round(h)-1);}
 function line(x1,y1,x2,y2,c,w=2){ctx.strokeStyle=c;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
@@ -7442,7 +7599,7 @@ function bench(x,y){let X=tiles(x),Y=tiles(y);rect(X+1,Y+5,62,10,'#69493d');rect
 function sign(x,y,text){const X=tiles(x),Y=tiles(y);rect(X+13,Y+10,5,30,'#6c6150');rect(X-7,Y+4,44,17,'#efe2ad');stroke(X-7,Y+4,44,17,'#7d725b');ctx.fillStyle='#5b5449';ctx.font='bold 7px monospace';ctx.textAlign='center';ctx.fillText(text,X+15,Y+16);}
 function outdoorArt(bounds=null){
  const overlaps=(x,y,w=1,h=1)=>!bounds||x+w>=bounds.x0-3&&x<=bounds.x0+bounds.span+3&&y+h>=bounds.y0-3&&y<=bounds.y0+bounds.span+3;
- for(const d of townDecor){if(!overlaps(d.x,d.y,d.kind==='bench'?2:1,2))continue;
+ for(const d of (bounds?decorInBounds(bounds.x0-3,bounds.y0-3,bounds.x0+bounds.span+3,bounds.y0+bounds.span+3):townDecor)){if(!overlaps(d.x,d.y,d.kind==='bench'?2:1,2))continue;
   if(d.kind==='tree')tree(d.x,d.y);else if(d.kind==='flower')flower(d.x,d.y,choiceFlower(d.x,d.y));
   else if(d.kind==='bench')bench(d.x,d.y);else if(d.kind==='lamp'){
    let X=tiles(d.x),Y=tiles(d.y);rect(X+13,Y+5,5,29,'#52645f');rect(X+7,Y,17,12,'#f4dfac');rect(X+11,Y+3,9,6,'#fff4c9');
@@ -7567,11 +7724,11 @@ function paintInteriorStatic(b){let {width:rw,height:rh}=interiorDimensions(b.id
  }else if(b.type==='office'){
   // Computer and desk occupy the same single blocked tile; chair/worker sit
   // directly below, with a separately walkable approach. Art matches collision.
-  for(const object of furnitureObjects.values())if(object.place===b.id&&object.kind==='computer')
+  for(const object of furnitureObjectsByPlace.get(b.id)||[])if(object.kind==='computer')
    furnishing('workdesk',object.x,object.y);
   furnishing('plant',14,9);furnishing('rug',8,8);
   // Monitor, stand and ON-DESK keyboard all fit this computer's own upper tile.
-  for(const object of furnitureObjects.values())if(object.place===b.id&&object.kind==='computer'){
+  for(const object of furnitureObjectsByPlace.get(b.id)||[])if(object.kind==='computer'){
    const X=tiles(object.x),Y=tiles(object.y);
    rect(X+4,Y+4,24,17,'#4a5c62');
    rect(X+7,Y+6,18,12,'#a9d8ce');
@@ -7580,7 +7737,7 @@ function paintInteriorStatic(b){let {width:rw,height:rh}=interiorDimensions(b.id
    rect(X+10,Y+25,13,1,'#c2b49a');
   }
   // Other equipment is located at the station a worker physically approaches.
-  for(const o of furnitureObjects.values())if(o.place===b.id){
+  for(const o of furnitureObjectsByPlace.get(b.id)||[]){
    const X=tiles(o.x),Y=tiles(o.y);
    if(o.kind==='printer'){
     rect(X+3,Y+5,27,23,'#616c71');rect(X+6,Y+9,20,11,'#cbd7d2');
@@ -7641,7 +7798,7 @@ function paintInteriorDynamic(b){
  }else if(b.type==='cafe'&&cafeMess>0){
   rect(tiles(9)+7,tiles(7)+15,15,7,'#956344');rect(tiles(9)+12,tiles(7)+20,8,3,'#af885c');
  }else if(b.type==='office'&&frame%58>=29){
-  for(const object of furnitureObjects.values())if(object.place===b.id&&object.kind==='computer'){
+  for(const object of furnitureObjectsByPlace.get(b.id)||[])if(object.kind==='computer'){
    rect(tiles(object.x)+7,tiles(object.y)+6,18,12,'#85bcb8');
   }
  }
@@ -7939,8 +8096,7 @@ function drawRenderFallback(cx,cy,tier,originX,originY){
   ctx.fillStyle=summaryTileColor(x0+dx,y0+dy);
   ctx.fillRect(X+dx*TILE,Y+dy*TILE,Math.min(step,span-dx)*TILE,Math.min(step,span-dy)*TILE);
  }
- for(const b of buildings){
-  if(b.x+b.w<x0||b.x>x0+span||b.y+b.h<y0||b.y>y0+span)continue;
+ for(const b of buildingsInBounds(x0,y0,x0+span,y0+span)){
   ctx.fillStyle=b.roof;
   ctx.fillRect(b.x*TILE-originX,b.y*TILE-originY,b.w*TILE,b.h*TILE);
  }
@@ -7952,16 +8108,15 @@ function drawSimplifiedChunk(g,tier,x0,y0){
   g.fillStyle=summaryTileColor(x0+x,y0+y);
   g.fillRect(x*TILE,y*TILE,Math.min(step,span-x)*TILE,Math.min(step,span-y)*TILE);
  }
- if(x0<MW+4&&x0+span>-4&&y0<MH+4&&y0+span>-4){
-  // Landmarks and geometry have exact coordinates even when visually simplified.
-  for(const b of buildings){
-   if(b.x+b.w<x0||b.x>x0+span||b.y+b.h<y0||b.y>y0+span)continue;
+ {
+  // Building footprints remain visible wherever registered, independently of municipal bounds.
+  for(const b of buildingsInBounds(x0,y0,x0+span,y0+span)){
    g.fillStyle=b.wall;g.fillRect((b.x*TILE-x0*TILE)-4,(b.y*TILE-y0*TILE)+10,b.w*TILE+8,b.h*TILE-10);
    g.fillStyle=b.roof;g.fillRect(b.x*TILE-x0*TILE,b.y*TILE-y0*TILE,b.w*TILE,b.h*TILE*.56);
-   g.fillStyle='#f5dfae';g.fillRect((b.cx+.25)*TILE-x0*TILE,(b.y+b.h-1)*TILE-y0*TILE,18,25);
+   g.fillStyle='#f5dfae';g.fillRect((b.cx+.25)*TILE-x0*TILE,(b.doorSide==='top'?b.y:b.y+b.h-1)*TILE-y0*TILE,18,25);
   }
-  g.fillStyle='#a59a80';g.fillRect((94*TILE-6)-x0*TILE,(94*TILE+4)-y0*TILE,108,93);
-  g.fillStyle='#8ec8cd';g.fillRect((94*TILE+7)-x0*TILE,(94*TILE+8)-y0*TILE,82,72);
+  if(x0<=98&&x0+span>=93&&y0<=98&&y0+span>=93){g.fillStyle='#a59a80';g.fillRect((94*TILE-6)-x0*TILE,(94*TILE+4)-y0*TILE,108,93);
+  g.fillStyle='#8ec8cd';g.fillRect((94*TILE+7)-x0*TILE,(94*TILE+8)-y0*TILE,82,72);}
  }
 }
 function createRenderChunk(cx,cy,tier){
@@ -7979,26 +8134,19 @@ function createRenderChunk(cx,cy,tier){
  if(tier.detail){
   const painter=createStaticPainter(g,x0*TILE,y0*TILE);
   for(let y=y0;y<y0+tier.span;y++)for(let x=x0;x<x0+tier.span;x++)painter.worldTile(x,y);
-  if(x0<MW+3&&x0+tier.span>=-3&&y0<MH+3&&y0+tier.span>=-3){
-   g.save();g.translate(-x0*TILE,-y0*TILE);
-   painter.outdoorArt({x0,y0,span:tier.span});
-   const found=new Set();
-   for(let by=Math.floor((y0-3)/WORLD_CHUNK);by<=Math.floor((y0+tier.span+3)/WORLD_CHUNK);by++)
-    for(let bx=Math.floor((x0-3)/WORLD_CHUNK);bx<=Math.floor((x0+tier.span+3)/WORLD_CHUNK);bx++)
-     for(const b of nestedGet(staticBuildingsByChunk,bx,by)||[])found.add(b);
-   for(const b of found)painter.buildingArt(b);
-   g.restore();
-  }
+  g.save();g.translate(-x0*TILE,-y0*TILE);
+  painter.outdoorArt({x0,y0,span:tier.span});
+  for(const b of buildingsInBounds(x0-3,y0-3,x0+tier.span+3,y0+tier.span+3))painter.buildingArt(b);
+  g.restore();
  }else{
   drawSimplifiedChunk(g,tier,x0,y0);
-  if(tier.level===2&&x0<MW+4&&x0+tier.span>-4&&y0<MH+4&&y0+tier.span>-4){
+  if(tier.level===2){
    // At 0.125x–0.26x buildings are still many visible screen pixels wide.
    // Draw the *real* authored art on top of simplified terrain; no NPC state is cached.
    g.save();g.translate(-x0*TILE,-y0*TILE);
    const painter=createStaticPainter(g);
    painter.outdoorArt({x0,y0,span:tier.span});
-   for(const b of buildings){
-    if(b.x+b.w<x0-3||b.x>x0+tier.span+3||b.y+b.h<y0-3||b.y>y0+tier.span+3)continue;
+   for(const b of buildingsInBounds(x0-3,y0-3,x0+tier.span+3,y0+tier.span+3)){
     painter.buildingArt(b);
    }
    g.restore();
@@ -8055,7 +8203,9 @@ function renderTown(){
   if(renderEntry(tier.level,v.cx,v.cy))continue;
   if(renderStats.createdThisFrame>=RENDER_MAX_NEW_PER_FRAME)break;
   if(renderStats.createdThisFrame>0&&performance.now()-start>RENDER_MAX_BUILD_MS)break;
-  const image=createRenderChunk(v.cx,v.cy,tier);
+  trimRenderCache(Math.max(0,budget-tier.bytes));
+  if(renderCacheBytes+tier.bytes>budget)break;
+  let image=null;try{image=createRenderChunk(v.cx,v.cy,tier);}catch(e){renderStats.surfaceErrors=(renderStats.surfaceErrors||0)+1;}
   if(!image)break;
   keepRenderEntry({level:tier.level,cx:v.cx,cy:v.cy,image,bytes:tier.bytes,neededFrame:frame,lastUsed:frame});
   renderStats.created++;renderStats.createdThisFrame++;
@@ -8109,7 +8259,7 @@ function draw(){
  rect(0,0,screenW,screenH,`rgba(19,39,69,${shade.toFixed(3)})`);
  drawSpeechOverlay();
 }
-let minimapWindow=null;
+let minimapWindow=null,minimapStatic=null;
 function drawMinimap(){
  const w=mini.width,h=mini.height;
  const outside=scene==='town'&&(camera.x/TILE<0||camera.y/TILE<0||camera.x/TILE>MW||camera.y/TILE>MH);
@@ -8123,6 +8273,7 @@ function drawMinimap(){
   const sx=w/tw,sy=h/th;
   for(let x=Math.floor(x0/WORLD_CHUNK)*WORLD_CHUNK;x<x0+tw;x+=WORLD_CHUNK){const px=(x-x0)*sx;mctx.beginPath();mctx.moveTo(px,0);mctx.lineTo(px,h);mctx.stroke();}
   for(let y=Math.floor(y0/WORLD_CHUNK)*WORLD_CHUNK;y<y0+th;y+=WORLD_CHUNK){const py=(y-y0)*sy;mctx.beginPath();mctx.moveTo(0,py);mctx.lineTo(w,py);mctx.stroke();}
+  for(const b of buildingsInBounds(x0,y0,x0+tw,y0+th)){mctx.fillStyle=b.roof;mctx.fillRect((b.x-x0)*sx,(b.y-y0)*sy,b.w*sx,b.h*sy);}
   for(const n of spatialRange('town',x0,y0,x0+tw,y0+th))if(!n.visitor||n.active){
    const px=(n.x-x0)*sx,py=(n.y-y0)*sy;if(px<0||py<0||px>w||py>h)continue;
    mctx.fillStyle='#fff9dc';mctx.fillRect(px-1,py-1,3,3);
@@ -8142,6 +8293,7 @@ function drawMinimap(){
   tag.textContent=area?'⌂ '+area.name:'🌿 Beyond Willowbrook';}
 
  const sx=w/MW,sy=h/MH;
+ if(!minimapStatic||minimapStatic.width!==w||minimapStatic.height!==h){
  mctx.fillStyle='#96c175';mctx.fillRect(0,0,w,h);
  for(const d of districts){
   const fills={residential:'#9ac6a0',civic:'#dbca9d',commercial:'#aab9b7',park:'#76b78a'};
@@ -8154,9 +8306,12 @@ function drawMinimap(){
  mctx.fillStyle='#84c0c5';mctx.fillRect(86*sx,86*sy,9*sx,9*sy);
  mctx.fillStyle='#78b0bc';mctx.beginPath();mctx.ellipse(32*sx,161*sy,11*sx,7*sy,0,0,2*Math.PI);mctx.fill();
  mctx.strokeStyle='#fff9d5';mctx.lineWidth=.8;
- for(let k=1;k<3;k++){mctx.beginPath();mctx.moveTo(k*64*sx,0);mctx.lineTo(k*64*sx,h);mctx.moveTo(0,k*64*sy);mctx.lineTo(w,k*64*sy);mctx.stroke();}
+ for(let k=1;k<TOWN_SCALE_SIZE;k++){mctx.beginPath();mctx.moveTo(k*64*sx,0);mctx.lineTo(k*64*sx,h);mctx.moveTo(0,k*64*sy);mctx.lineTo(w,k*64*sy);mctx.stroke();}
  for(const b of buildings){mctx.fillStyle=b.roof;mctx.fillRect(b.x*sx,b.y*sy,b.w*sx,b.h*sy);}
- if(scene==='town')for(const n of residents){if(n.place==='town'){mctx.fillStyle=n.visitor?'#f4dc87':n.id===selection?'#ffe779':'#fff9dc';mctx.fillRect(n.x*sx-1,n.y*sy-1,3,3);}}
+ minimapStatic=document.createElement('canvas');minimapStatic.width=w;minimapStatic.height=h;
+ minimapStatic.getContext('2d').drawImage(mini,0,0);buildingScaleStats.miniBuilds++;
+ }else mctx.drawImage(minimapStatic,0,0);
+ if(scene==='town')for(const n of placeRosters.get('town')||[]){if(n.place==='town'){mctx.fillStyle=n.visitor?'#f4dc87':n.id===selection?'#ffe779':'#fff9dc';mctx.fillRect(n.x*sx-1,n.y*sy-1,3,3);}}
  mctx.strokeStyle='#fff7db';mctx.lineWidth=2;
  if(scene==='town')mctx.strokeRect((camera.x/TILE-screenW/(2*camera.zoom*TILE))*sx,(camera.y/TILE-screenH/(2*camera.zoom*TILE))*sy,screenW/(camera.zoom*TILE)*sx,screenH/(camera.zoom*TILE)*sy);
  else{const b=byId[scene];mctx.strokeRect(b.x*sx-2,b.y*sy-2,b.w*sx+4,b.h*sy+4);}
@@ -8261,9 +8416,9 @@ function visibleDelayExplanation(n){
  }
  return null;
 }
-function renderResidentDiagnostics(n){
+function renderResidentDiagnostics(n,open=false){
  const f=residentStatusFacts(n);
- return `<details class="residentDiagnostic"><summary>🔎 Beta: actual state &amp; delays</summary><dl>${
+ return `<details class="residentDiagnostic" ${open?'open':''}><summary>🔎 Beta: actual state &amp; delays</summary><dl>${
   Object.entries({Position:f.place,Phase:f.phase,Intention:f.task,Destination:f.destination,
    'Next navigation':f.next,'Waiting reason':f.wait,'Known blocker':f.blocker,
    'Last admission refusal':f.refusal,Furniture:f.furniture}).map(([k,v])=>
@@ -8286,6 +8441,7 @@ function describeMoodlet(m){
 function infoPerson(id,go=false){
  let n=residents[id];if(!n)return;
  let oldScroll=sheet.dataset.page==='person'?sheet.scrollTop:0;
+ const diagnosticOpen=selection===id&&sheet.dataset.page==='person'&&!!sheet.querySelector('.residentDiagnostic')?.open;
  if(selection!==id||sheet.dataset.page!=='person')followingScene=null;
  selection=id;if(go)resetCameraTo(n);sheet.classList.add('show');sheet.dataset.page='person';
  const place=n.place==='town'?'Somewhere in town':byId[n.place]?.name||'Indoors';
@@ -8294,7 +8450,7 @@ function infoPerson(id,go=false){
  sheet.innerHTML=`<div class="sheethead"><h2>☺ ${sanitize(n.name)}</h2><button class="xbtn" data-action="close">×</button></div>
  <div class="sub">${sanitize(formatAge(n))}</div>
  <div class="action"><strong>What you can see</strong><div style="margin-top:5px">${sanitize(currentActivity(n))} · ${sanitize(place)}</div><div style="margin-top:7px">${sanitize(outwardClue(n))}</div>${visibleDelayExplanation(n)?`<div class="residentDelay">${sanitize(visibleDelayExplanation(n))}</div>`:''}</div>
- ${renderResidentDiagnostics(n)}
+ ${renderResidentDiagnostics(n,diagnosticOpen)}
  <div class="sectiontitle">How they seem to feel</div>
  <div class="moodBadge">${sanitize(mood.label)}</div>
  <div class="sub" style="margin-bottom:6px">Feelings can change quickly. The reason isn't always clear.</div>
@@ -8897,6 +9053,9 @@ function buildingApproachSnapshot(top=3){
 function initCrowdLabControls(){
  const label=$('crowdLabLabel'),options=$('crowdLabOptions'),metrics=$('crowdLabMetrics');
  label.textContent=CROWD_LAB_POPULATION.toLocaleString();
+ const sizeRow=document.createElement('div');sizeRow.className='betaMetric';sizeRow.textContent='Town districts: ';
+ for(const size of [3,5,7]){const b=document.createElement('button');b.textContent=size+'×'+size;b.className=size===TOWN_SCALE_SIZE?'selected':'';b.onclick=()=>{if(size===TOWN_SCALE_SIZE)return;const p=new URLSearchParams(location.search);p.set('districts',size);location.assign(location.href.split('#')[0].split('?')[0]+'?'+p);};sizeRow.appendChild(b);}
+ options.after(sizeRow);
  $('crowdLabFindCrowd').addEventListener('click',()=>crowdLabWatchBusiestStreet());
  $('crowdLabNuke').addEventListener('click',showSaves);
  for(const count of CROWD_LAB_PRESETS){
