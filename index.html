@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#213b37" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Little Lives — Town Scale R1 AB (Project Baseline)</title>
+<title>Little Lives — v0.8.3.2 Chunk Local R2 scopefast experiment</title>
 <style>
 :root{--ink:#243734;--paper:#fff9e8;--border:#293d36;--gold:#ffd66e;--green:#8dc69a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -203,7 +203,7 @@ body:has(#sheet.show) #crowdLab{visibility:hidden}
 <div id="sheet" role="dialog" aria-label="Little Lives information panel"></div>
 <script>
 'use strict';
-// Little Lives v0.8.3.1.2 RC1; tentative release candidate from H+I productive-flow branch; offline; save schema v5 unchanged.
+// Little Lives v0.8.3.2 — approved Full Numeric Reservations release; offline; save schema v5 unchanged.
 // All art is drawn in Canvas: no external files, frameworks or licensed assets required.
 // MW/MH describe the 3x3 PLANNED town footprint, not limits of the infinite world.
 // RC defaults: 32 recovery campaigns, 4 starts/tick; optional diagnostic overrides preserve isolation by save key.
@@ -213,9 +213,9 @@ const RECOVERY_STARTS_PER_TICK=(()=>{const n=Number(RECOVERY_SWEEP_PARAMS.get('s
 const CROWD_LAB_PRESETS=[250,500,1000,2000,5000,10000];
 const CROWD_LAB_QUERY=Number(new URLSearchParams(location.search).get('population'));
 const CROWD_LAB_POPULATION=CROWD_LAB_PRESETS.includes(CROWD_LAB_QUERY)?CROWD_LAB_QUERY:10000;
-// Independent v0.8.3.1.2 release-family saves; the v0.8.3.1.1g stable game and test saves are untouched.
-const TOWN_SCALE_SIZE=[3,5,7].includes(Number(RECOVERY_SWEEP_PARAMS.get('districts')))?Number(RECOVERY_SWEEP_PARAMS.get('districts')):3;
-const CROWD_LAB_SAVE_PREFIX='little-lives-town-scale-r1-'+TOWN_SCALE_SIZE+'x'+TOWN_SCALE_SIZE+'-ab-'+RECOVERY_GLOBAL_CAP+'slots-'+RECOVERY_STARTS_PER_TICK+'starts-crowdlab-';
+// Preserve the approved Full Numeric Reservations save namespace; older release saves remain separate.
+const TOWN_SCALE_SIZE=[3,5,7,10,14,17,21].includes(Number(RECOVERY_SWEEP_PARAMS.get('districts')))?Number(RECOVERY_SWEEP_PARAMS.get('districts')):3;
+const CROWD_LAB_SAVE_PREFIX='little-lives-chunk-local-r2-scopefast-'+TOWN_SCALE_SIZE+'x'+TOWN_SCALE_SIZE+'-ab-'+RECOVERY_GLOBAL_CAP+'slots-'+RECOVERY_STARTS_PER_TICK+'starts-crowdlab-';
 const CROWD_LAB_SAVE_KEY=CROWD_LAB_SAVE_PREFIX+CROWD_LAB_POPULATION;
 const TILE=32, MW=TOWN_SCALE_SIZE*64, MH=TOWN_SCALE_SIZE*64, IW=18, IH=13, SAVE=CROWD_LAB_SAVE_KEY;
 const WORLD_CHUNK=64, WORLD_SEED=702;
@@ -457,11 +457,11 @@ function reportView(r){const fact=socialEvents.get(r.eventId);if(!fact)return nu
 function rememberWitness(n,record){
  if(!socialEvents.has(record.id)||n.witnessMemory.some(e=>e.id===record.id))return false;
  n.witnessMemory.unshift({id:record.id,role:record.role,identified:[...(record.identified||[])]});markCitizenDirty(n);
- socialReferenceAdd(record.id);retainSocialMemory(n);return true;
+ socialReferenceAdd(record.id);if(n.witnessMemory.length>WITNESS_MAX||n.heardReports.length>REPORT_MAX)retainSocialMemory(n,false,true);return true;
 }
 function rememberReport(n,record){
  if(!socialEvents.has(record.eventId)||n.heardReports.some(r=>r.eventId===record.eventId))return false;
- n.heardReports.unshift({...record});markCitizenDirty(n);socialReferenceAdd(record.eventId);retainSocialMemory(n);return true;
+ n.heardReports.unshift({...record});markCitizenDirty(n);socialReferenceAdd(record.eventId);if(n.witnessMemory.length>WITNESS_MAX||n.heardReports.length>REPORT_MAX)retainSocialMemory(n,false,true);return true;
 }
 function socialMemoryAudit(){
  const counts=new Map(),errors=[];
@@ -720,6 +720,14 @@ function compactRelations(n){
   const adventure=memories.some(m=>['clover','challenge','outing','rumor','amends','garden','gathering','mystery'].includes(m.topic));
   return Math.abs(v-base)*2+Math.max(0,Math.abs(v)-24)*.6+(adventure?30:0)+(memories.length?11:0);
  };
+ // The normal insertion adds at most one valid relationship. Keep the original
+ // sort for bulk repair or unusual data; otherwise select exactly its last entry.
+ if(entries.length===cap+1&&Object.keys(n.rel).length===entries.length){
+  let worst=entries[0],low=score(worst),finite=Number.isFinite(low);
+  for(let i=1;i<entries.length;i++){const e=entries[i],v=score(e);finite=finite&&Number.isFinite(v);
+   if(v<low||v===low&&Number(e[0])>=Number(worst[0])){worst=e;low=v;}}
+  if(finite){delete n.rel[worst[0]];return;}
+ }
  entries.sort((a,b)=>score(b)-score(a)||Number(a[0])-Number(b[0]));
  const keep=new Set(entries.slice(0,cap).map(e=>e[0]));
  for(const k of Object.keys(n.rel))if(!keep.has(k))delete n.rel[k];
@@ -768,10 +776,10 @@ function socialImportance(e){
  const age=Math.max(0,dayMinutes-e.when);
  return base*Math.exp(-age/(base>=80?32000:base>=40?11000:1900));
 }
-function retainSocialMemory(n,ageOut=false){
+function retainSocialMemory(n,ageOut=false,liveInsert=false){
  // Bounded linear selection avoids sorting the whole memory bank (or calling
  // Math.exp within a comparator) on every single witnessed conversation.
- for(let i=n.witnessMemory.length-1;i>=0;i--){
+ if(!liveInsert)for(let i=n.witnessMemory.length-1;i>=0;i--){
   const r=n.witnessMemory[i],fact=r&&socialEvents.get(r.id);
   if(!fact||(ageOut&&socialImportance(fact)<1.8)){
    n.witnessMemory.splice(i,1);if(fact)socialReferenceDrop(r.id);
@@ -786,7 +794,7 @@ function retainSocialMemory(n,ageOut=false){
   }
   const [forgotten]=n.witnessMemory.splice(least,1);socialReferenceDrop(forgotten.id);
  }
- for(let i=n.heardReports.length-1;i>=0;i--){
+ if(!liveInsert)for(let i=n.heardReports.length-1;i>=0;i--){
   const r=n.heardReports[i],fact=r&&socialEvents.get(r.eventId);
   if(!fact||(ageOut&&dayMinutes-(r.heardAt||fact.when)>((['outing','adventure','adventure-end'].includes(r.kind)?25000:8500)))){
    n.heardReports.splice(i,1);if(fact)socialReferenceDrop(r.eventId);
@@ -836,7 +844,10 @@ function recordSocialEvent(kind,people,place,x,y,info={}){
  }
  let witnesses=0;
  // Spatial lookup covers ANY region, not the viewport; no camera or screen input.
- for(const n of spatialNear(place,x,y,7)){
+ const pn=pnum(place),cx0=Math.floor((x-6)/CELL),cx1=Math.floor((x+6)/CELL),cy0=Math.floor((y-6)/CELL),cy1=Math.floor((y+6)/CELL);
+ for(let cy=cy0;cy<=cy1;cy++)for(let cx=cx0;cx<=cx1;cx++){
+  const bucket=spatialBucket(pn,cx,cy);if(!bucket)continue;
+  for(const n of bucket){
   if(participants.includes(n.id)||n.place!==place||n.visitor&&!n.active||
      n.task?.kind==='sleep'||n.phase==='away')continue;
   if(Math.hypot(n.x-x,n.y-y)>6||!lineOfSight(place,n.x,n.y,x,y))continue;
@@ -844,6 +855,7 @@ function recordSocialEvent(kind,people,place,x,y,info={}){
   const identified=participants.filter(id=>knowsIdentity(n,residents[id]));
   // A witness holds ONLY reference + recognized identities: no private outcome.
   if(rememberWitness(n,{id:e.id,identified,role:'witness'}))witnesses++;
+ }
  }
  if(lifeTrackingReady)lifeMetrics.observations+=witnesses;
  if(participants.length===2&&witnesses){
@@ -2236,16 +2248,16 @@ function occupied(n,x,y,limit=.68){return !!occupiedBy(n,x,y,limit);}
 function portalLanding(n,place,anchor,maxSteps=5){
  const sx=Math.round(anchor.x),sy=Math.round(anchor.y);
  if(blocked(sx,sy,place))return null;
- const seen=new Set(),queue=[{x:sx,y:sy,d:0}];
+ const stride=2*Math.ceil(maxSteps)+1,seen=new Set(),queue=[{x:sx,y:sy,d:0}];
  for(let i=0;i<queue.length;i++){
-  const q=queue[i],key=q.x+','+q.y;
+  const q=queue[i],key=(q.x-sx)*stride+(q.y-sy);
   if(seen.has(key))continue;seen.add(key);
   const owner=reservationOwner(place,q.x,q.y);
   if((owner===undefined||owner===n.id)&&!occupiedAt(n,place,q.x,q.y,.92))return {x:q.x,y:q.y};
   if(q.d>=maxSteps)continue;
   for(const [dx,dy] of [[0,1],[-1,0],[1,0],[0,-1]]){
    const x=q.x+dx,y=q.y+dy;
-   if(!blocked(x,y,place)&&!seen.has(x+','+y))queue.push({x,y,d:q.d+1});
+   if(!blocked(x,y,place)&&!seen.has((x-sx)*stride+(y-sy)))queue.push({x,y,d:q.d+1});
   }
  }
  return null;
@@ -2569,7 +2581,7 @@ function gridlockPlanSourceLocked(n){
  const region=incident&&gridlockRegions.get(incident.region);
  return !!(region?.plan&&region.plan.sourceId===n.id&&n.place===region.place);
 }
-function gridlockHandoffTile(place,x,y){return `${place}:${Math.round(x)},${Math.round(y)}`;}
+function gridlockHandoffTile(place,x,y){return trafficCellIndex(place,Math.round(x),Math.round(y));}
 // A complete wave is validated BEFORE any tile or actor is claimed. Each
 // protected tile has precise permitted occupants, not a blanket permit for
 // every member of the wave. The physics engine still verifies each real step.
@@ -2612,7 +2624,7 @@ function gridlockHandoffAllowed(n,place,x,y){
  if(!lease||lease.ids.has(n.id))return true;
  gridlockStats.handoffDenied++;return false;
 }
-function gridlockKey(place,x,y){return `${place}:${Math.floor(x/GRIDLOCK_CELL)}:${Math.floor(y/GRIDLOCK_CELL)}`;}
+function gridlockKey(place,x,y){return trafficCellIndex(place,Math.floor(x/GRIDLOCK_CELL),Math.floor(y/GRIDLOCK_CELL));}
 // H: sparse, exceptional evidence-driven navigation costs. These are advisory
 // weights, never walls or ownership claims, and never enter citizen save data.
 const CONGESTION_OVERLAY_LIMIT=96,CONGESTION_COST_CAP=10;
@@ -2624,7 +2636,7 @@ const congestionStats={reports:0,activations:0,expired:0,decays:0,weightedAStarT
 function congestionTile(place,x,y){
  if(place!=='town'||!congestionOverlay.size)return 0;
  const bx=Math.floor(x/GRIDLOCK_CELL),by=Math.floor(y/GRIDLOCK_CELL);
- const region=congestionOverlay.get(`${place}:${bx}:${by}`);
+ const region=congestionOverlay.get(trafficCellIndex(place,bx,by));
  if(!region)return 0;
  const xx=Math.floor(x)-bx*GRIDLOCK_CELL,yy=Math.floor(y)-by*GRIDLOCK_CELL;
  return xx>=0&&yy>=0&&xx<GRIDLOCK_CELL&&yy<GRIDLOCK_CELL?
@@ -2749,8 +2761,15 @@ const trafficStats={activations:0,merges:0,requests:0,grants:0,denials:0,
  passages:0,expired:0,starvationRescues:0,contested:0,peakZones:0,peakWaiters:0,
  stalledGrantRotations:0,trafficWakeups:0};
 let trafficSerial=0;
-function trafficCellKey(place,x,y){return `${place}:${Math.floor(x/CELL)}:${Math.floor(y/CELL)}`;}
-function trafficTileKey(x,y){return `${Math.round(x)},${Math.round(y)}`;}
+function trafficCellIndex(place,cx,cy){
+ const pn=pnum(place);return pn<2097152&&cx>=-32768&&cx<32768&&cy>=-32768&&cy<32768?
+ pn*4294967296+(cx+32768)*65536+cy+32768:`${place}:${cx}:${cy}`;
+}
+function trafficCellKey(place,x,y){return trafficCellIndex(place,Math.floor(x/CELL),Math.floor(y/CELL));}
+// Positive numeric tile IDs preserve truthiness of provisional traffic claims.
+function trafficTileKey(x,y){x=Math.round(x);y=Math.round(y);
+ return x>=-1024&&x<1024&&y>=-1024&&y<1024?(x+1024)*2048+y+1025:`${x},${y}`;
+}
 // Small numeric per-chunk static cache for OUTDOOR terrain classifications.
 // Retain the original string map for interiors and corridors. This is solely
 // shared environmental knowledge, never a resident movement/occupancy cache.
@@ -2785,7 +2804,7 @@ function trafficTownStaticKind(x,y){
 function trafficStaticKind(place,x,y){
  if(place==='town'&&Number.isSafeInteger(Math.round(x))&&Number.isSafeInteger(Math.round(y))&&
   Math.abs(x)<=WORLD_COORD_LIMIT&&Math.abs(y)<=WORLD_COORD_LIMIT)return trafficTownStaticKind(x,y);
- const key=`${place}:${Math.round(x)},${Math.round(y)}`;
+ const key=gridlockHandoffTile(place,x,y);
  if(trafficGeometry.has(key)){trafficCacheStats.geometryHits++;return trafficGeometry.get(key);}
  trafficCacheStats.geometryMisses++;
  let kind='open';
@@ -2798,7 +2817,7 @@ function trafficStaticKind(place,x,y){
 // Precompute reusable STATIC corridor geometry only when somebody contests it.
 // Dynamic NPC positions and time-slot ownership are never cached here.
 function trafficCorridorAt(place,x,y){
- const key=`${place}:${Math.round(x)},${Math.round(y)}`;
+ const key=gridlockHandoffTile(place,x,y);
  if(trafficCorridors.has(key)){trafficCacheStats.corridorHits++;return trafficCorridors.get(key);}
  trafficCacheStats.corridorMisses++;
  const kind=trafficStaticKind(place,x,y);
@@ -2817,10 +2836,10 @@ function trafficCorridorAt(place,x,y){
   ends.push(end);
  }
  const corridor=ends.every(Boolean)?{kind,tiles,endpoints:ends,
-  key:`${place}:${trafficTileKey(tiles[0].x,tiles[0].y)}:${tiles.length}`} :null;
+  key:`${place}:${Math.round(tiles[0].x)},${Math.round(tiles[0].y)}:${tiles.length}`} :null;
  // No global cache clear at the cap: each new entry retires at most one old entry.
  // Cache under every interior tile, so overlapping lookups share geometry.
- for(const tile of tiles){trafficCacheSet(trafficCorridors,`${place}:${trafficTileKey(tile.x,tile.y)}`,corridor,true);trafficCacheStats.corridorTilesStored++;}
+ for(const tile of tiles){trafficCacheSet(trafficCorridors,gridlockHandoffTile(place,tile.x,tile.y),corridor,true);trafficCacheStats.corridorTilesStored++;}
  if(!trafficCorridors.has(key))trafficCacheSet(trafficCorridors,key,corridor,true);
  return corridor;
 }
@@ -2866,7 +2885,7 @@ function dispersalClaimClear(n,place,from,to,region=null,slotOffset=1){
  const owner=reservationOwner(place,to.x,to.y);if(owner!==undefined&&owner!==n.id)return false;
  const z=trafficZoneAt(place,to.x,to.y);if(!z)return true;
  const pass=z.passage.get(key);if(pass!==undefined&&pass!==n.id)return false;
- const t=trafficSlot()+slotOffset,own=z.timeSlots.get(`${t}:${key}`),rev=z.edges.get(`${t}:${key}>${trafficTileKey(from.x,from.y)}`);
+ const t=trafficSlot()+slotOffset,dest=zoneTileKey(z,to.x,to.y),src=zoneTileKey(z,from.x,from.y),own=z.timeSlots.get(trafficTimeKey(t,dest)),rev=z.edges.get(trafficEdgeKey(t,dest,src));
  return (own===undefined||own===n.id)&&(rev===undefined||rev===n.id);
 }
 function dispersalFree(n,place,from,x,y,excluded,region){
@@ -3564,18 +3583,18 @@ function gridlockService(){
  }
 }
 function trafficZoneAt(place,x,y){const cx=Math.floor(x/CELL),cy=Math.floor(y/CELL);
- let z=trafficCells.get(`${place}:${cx}:${cy}`);
+ let z=trafficCells.get(trafficCellIndex(place,cx,cy));
  if(z)return z;
  // Adjacent zones control a common border, preventing contradictory owners.
  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
-  z=trafficCells.get(`${place}:${cx+dx}:${cy+dy}`);
+  z=trafficCells.get(trafficCellIndex(place,cx+dx,cy+dy));
   if(z&&Math.hypot(dx,dy)<=1.5&&z.tiles.has(trafficTileKey(x,y)))return z;
  }
  return null;
 }
 function makeTrafficZone(place,x,y){const key=trafficCellKey(place,x,y);
  let z=trafficCells.get(key);if(z)return z;
- z={id:++trafficSerial,place,cellKeys:new Set([key]),
+ z={id:++trafficSerial,place,cellKeys:new Set([key]),keyX:Math.floor(x/64)*64,keyY:Math.floor(y/64)*64,
   members:new Map(),tiles:new Map(),edges:new Map(),passage:new Map(),timeSlots:new Map(),
   grant:null,grantUntil:0,grantSteps:0,grantProgressAt:dayMinutes,
   stalledOwner:null,stalledOwnerUntil:0,
@@ -3590,12 +3609,11 @@ function makeTrafficZone(place,x,y){const key=trafficCellKey(place,x,y);
  // Merge neighboring conflicts only when their controlled corridors touch.
  const cx=Math.floor(x/CELL),cy=Math.floor(y/CELL);
  for(const [dx,dy] of [[-1,0],[1,0],[0,-1],[0,1]]){
-  const other=trafficCells.get(`${place}:${cx+dx}:${cy+dy}`);
+  const other=trafficCells.get(trafficCellIndex(place,cx+dx,cy+dy));
   if(other&&other!==z&&other.orientation===z.orientation&&z.orientation!=='open'){
    for(const [id,req] of other.members){req.zone=z.id;z.members.set(id,req);}
    for(const [k,v] of other.tiles)z.tiles.set(k,v);
-   for(const [k,v] of other.edges)z.edges.set(k,v);
-   for(const [k,v] of other.timeSlots)z.timeSlots.set(k,v);
+   mergeZoneClaims(z,other);
    for(const k of other.cellKeys){z.cellKeys.add(k);trafficCells.set(k,z);}
    if(other.grant!==null&&z.grant===null){z.grant=other.grant;z.grantUntil=other.grantUntil;}
    trafficZones.delete(other.id);trafficStats.merges++;
@@ -3735,7 +3753,7 @@ function trafficLocalRoute(n,target,maxSteps=4){
  trafficLocalStats.queries++;
  const sx=Math.round(n.x),sy=Math.round(n.y),tx=Math.round(target.x),ty=Math.round(target.y);
  if(Math.abs(sx-tx)+Math.abs(sy-ty)>maxSteps)return null;
- const seen=new Set([trafficTileKey(sx,sy)]),q=[{x:sx,y:sy,parent:-1,depth:0}];
+ const stride=2*Math.ceil(maxSteps)+1,seen=new Set([0]),q=[{x:sx,y:sy,parent:-1,depth:0}];
  for(let i=0;i<q.length&&q.length<=48;i++){
   const node=q[i];trafficLocalStats.nodes++;
   if(node.x===tx&&node.y===ty){const route=[];let j=i;
@@ -3743,7 +3761,7 @@ function trafficLocalRoute(n,target,maxSteps=4){
    trafficLocalStats.found++;return route;
   }
   if(node.depth>=maxSteps)continue;
-  for(const [dx,dy] of PATH_DIRECTIONS){const x=node.x+dx,y=node.y+dy,key=trafficTileKey(x,y);
+  for(const [dx,dy] of PATH_DIRECTIONS){const x=node.x+dx,y=node.y+dy,key=(x-sx)*stride+(y-sy);
    if(seen.has(key)||blocked(x,y,n.place)||occupiedBy(n,x,y,.83))continue;
    const owner=reservationOwner(n.place,x,y);
    if(owner!==undefined&&owner!==n.id)continue;
@@ -3831,11 +3849,13 @@ function granularOpenStep(n,z,p){
   granularTrafficStats.slotDenied++;return false;
  }
  const at=trafficSlot()+1;
- const reverse=z.edges.get(`${at}:${destination}>${source}`);
+ const origin=span===0?trafficTileXY(source):null;
+ const destLocal=zoneTileKey(z,tx,ty),sourceLocal=zoneTileKey(z,origin?origin.x:fx,origin?origin.y:fy);
+ const reverse=z.edges.get(trafficEdgeKey(at,destLocal,sourceLocal));
  if(reverse!==undefined&&reverse!==n.id){granularTrafficStats.slotDenied++;return false;}
  // Claim only this independent tile and edge, not a multi-tile passage.
- z.timeSlots.set(`${at}:${destination}`,n.id);
- z.edges.set(`${at}:${source}>${destination}`,n.id);
+ z.timeSlots.set(trafficTimeKey(at,destLocal),n.id);
+ z.edges.set(trafficEdgeKey(at,sourceLocal,destLocal),n.id);
  if(req){req.openTarget=destination;req.openFrom=source;}
  granularTrafficStats.admitted++;return true;
 }
@@ -3889,12 +3909,52 @@ function trafficMayEnter(n,p){
 // journey. Edge reservations prevent unsafe head-on swaps across the same edge.
 const TRAFFIC_SLOT_MINUTES=.36,TRAFFIC_HORIZON=4;
 function trafficSlot(t=dayMinutes){return Math.floor(t/TRAFFIC_SLOT_MINUTES);}
+// 22 coordinate bits, 31 time bits; fallback keeps distant and late claims exact.
+function trafficTimeKey(at,tile){return typeof tile==='number'&&Number.isSafeInteger(at)&&at>=-2147483648&&at<2147483648?at*4194304+tile-1:`${at}:${tile}`;}
+// Cardinal legs (including stationary claims) need only 3 direction bits.
+// Non-cardinal edges keep their full ordered endpoint keys as strings.
+function trafficEdgeKey(at,source,dest){
+ if(typeof source==='number'&&typeof dest==='number'&&Number.isSafeInteger(at)&&at>=-268435456&&at<268435456){
+  const delta=dest-source,y=(source-1)%2048;
+  const dir=delta===0?0:delta===2048?1:delta===-2048?2:delta===1&&y<2047?3:delta===-1&&y>0?4:-1;
+  if(dir>=0)return at*33554432+(source-1)*8+dir;
+ }
+ return `${at}:${source}>${dest}`;
+}
+function trafficKeyTime(key,stride){return typeof key==='number'?Math.floor(key/stride):Number(key.split(':',1)[0]);}
+// These maps are already private to a traffic zone. Its fixed chunk origin
+// makes local claims numeric even at distant world coordinates.
+function zoneTileKey(z,x,y){x=Math.round(x)-z.keyX;y=Math.round(y)-z.keyY;
+ return x>=-1024&&x<1024&&y>=-1024&&y<1024?(x+1024)*2048+y+1025:`${x},${y}`;
+}
+function zoneTimeKey(z,at,x,y){return trafficTimeKey(at,zoneTileKey(z,x,y));}
+function zoneEdgeKey(z,at,fx,fy,tx,ty){return trafficEdgeKey(at,zoneTileKey(z,fx,fy),zoneTileKey(z,tx,ty));}
+function trafficTileXY(key){
+ if(typeof key==='number'||!key.includes(',')){const v=Number(key)-1;return {x:Math.floor(v/2048)-1024,y:v%2048-1024};}
+ const i=key.indexOf(',');return {x:Number(key.slice(0,i)),y:Number(key.slice(i+1))};
+}
+function mergeZoneClaims(z,other){
+ if(z.keyX===other.keyX&&z.keyY===other.keyY){
+  for(const [k,v] of other.edges)z.edges.set(k,v);for(const [k,v] of other.timeSlots)z.timeSlots.set(k,v);return;
+ }
+ // Merge order and last-writer behavior are unchanged. Only the keys rebase.
+ const ox=other.keyX,oy=other.keyY;
+ for(const [k,v] of other.edges){const at=trafficKeyTime(k,33554432);let a,b;
+  if(typeof k==='number'){const payload=k-at*33554432,dir=payload%8;a=trafficTileXY(Math.floor(payload/8)+1);
+   b={x:a.x+(dir===1?1:dir===2?-1:0),y:a.y+(dir===3?1:dir===4?-1:0)};
+  }else{const parts=k.slice(k.indexOf(':')+1).split('>');a=trafficTileXY(parts[0]);b=trafficTileXY(parts[1]);}
+  z.edges.set(zoneEdgeKey(z,at,ox+a.x,oy+a.y,ox+b.x,oy+b.y),v);
+ }
+ for(const [k,v] of other.timeSlots){const at=trafficKeyTime(k,4194304),a=trafficTileXY(typeof k==='number'?k-at*4194304+1:k.slice(k.indexOf(':')+1));
+  z.timeSlots.set(zoneTimeKey(z,at,ox+a.x,oy+a.y),v);
+ }
+}
 function trafficReservationConflict(z,n,steps){
  const base=trafficSlot();let previous={x:Math.round(n.x),y:Math.round(n.y)};
  for(let i=0;i<steps.length;i++){
-  const p=steps[i],at=base+i+1,tile=trafficTileKey(p.x,p.y);
-  const owner=z.timeSlots.get(`${at}:${tile}`);
-  const reverse=z.edges.get(`${at}:${tile}>${trafficTileKey(previous.x,previous.y)}`);
+  const p=steps[i],at=base+i+1,dest=zoneTileKey(z,p.x,p.y),src=zoneTileKey(z,previous.x,previous.y);
+  const owner=z.timeSlots.get(trafficTimeKey(at,dest));
+  const reverse=z.edges.get(trafficEdgeKey(at,dest,src));
   if(owner!==undefined&&owner!==n.id||reverse!==undefined&&reverse!==n.id)return true;
   previous=p;
  }return false;
@@ -3904,8 +3964,9 @@ function reserveTrafficHorizon(z,n){
  if(trafficReservationConflict(z,n,route))return false;
  const base=trafficSlot();let from={x:Math.round(n.x),y:Math.round(n.y)};
  for(let i=0;i<route.length;i++){
-  const p=route[i],at=base+i+1,tile=trafficTileKey(p.x,p.y),source=trafficTileKey(from.x,from.y);
-  z.timeSlots.set(`${at}:${tile}`,n.id);z.edges.set(`${at}:${source}>${tile}`,n.id);from=p;
+  const p=route[i],at=base+i+1,dest=zoneTileKey(z,p.x,p.y),src=zoneTileKey(z,from.x,from.y);
+  z.timeSlots.set(trafficTimeKey(at,dest),n.id);
+  z.edges.set(trafficEdgeKey(at,src,dest),n.id);from=p;
  }return true;
 }
 function clearTrafficOwnerReservations(z,id){
@@ -3954,8 +4015,8 @@ function advanceTrafficService(){
    clearTrafficOwnerReservations(z,z.grant);z.grant=null;z.passage.clear();
   }
   const old=trafficSlot()-1;
-  for(const key of z.timeSlots.keys())if(Number(key.split(':',1)[0])<old)z.timeSlots.delete(key);
-  for(const key of z.edges.keys())if(Number(key.split(':',1)[0])<old)z.edges.delete(key);
+  for(const key of z.timeSlots.keys())if(trafficKeyTime(key,4194304)<old)z.timeSlots.delete(key);
+  for(const key of z.edges.keys())if(trafficKeyTime(key,33554432)<old)z.edges.delete(key);
   if(z.members.size||dayMinutes<z.activeUntil)continue;
   for(const key of z.cellKeys)if(trafficCells.get(key)===z)trafficCells.delete(key);
   trafficZones.delete(id);trafficStats.expired++;
@@ -4020,11 +4081,11 @@ function sideStep(n,other){if(gridlockPlanSourceLocked(n))return false;
  }
  if(n.yieldState||dayMinutes<(n.yieldCooldown||0)||!n.route?.length)return false;
  const target=n.route[n.route.length-1],from={x:Math.round(n.x),y:Math.round(n.y)};
- const q=[{...from,depth:0,parent:-1}],seen=new Set([from.x+','+from.y]);let options=[];
+ const q=[{...from,depth:0,parent:-1}],seen=new Set([0]);let options=[];
  for(let i=0;i<q.length;i++){
   const p=q[i];if(p.depth>=7)continue;
   for(const [dx,dy] of [[-1,0],[1,0],[0,-1],[0,1]]){
-   const x=p.x+dx,y=p.y+dy,key=x+','+y;
+   const x=p.x+dx,y=p.y+dy,key=(x-from.x)*15+(y-from.y);
    if(seen.has(key)||blocked(x,y,n.place))continue;seen.add(key);
    const near=occupiedBy(n,x,y,.8),res=reservationOwner(n.place,x,y);
    if(near||(res!==undefined&&res!==n.id))continue;
@@ -4378,7 +4439,7 @@ function cancelPathJob(n){const j=n?._pathJob;if(!j)return;
 function newPathJob(from,to,place,actor=null,hard=false){
  const town=place==='town',sx=Math.round(from.x),sy=Math.round(from.y),ex=Math.round(to.x),ey=Math.round(to.y);
  const j={actor,place,hard,sx,sy,ex,ey,priority:pathPriority(actor,hard),
-  key:`${place}:${sx},${sy}:${ex},${ey}:${hard?1:0}`,started:dayMinutes,expanded:0,
+  started:dayMinutes,expanded:0,
   status:'pending',done:false,cancelled:false,queued:false,gs:null};
  const finish=(status,route=[])=>{j.status=status;j.result=pathResultValue(j,status,route);j.done=true;return j;};
  if(!Number.isSafeInteger(sx)||!Number.isSafeInteger(sy)||!Number.isSafeInteger(ex)||!Number.isSafeInteger(ey))return finish('invalid-coordinates');
@@ -4525,9 +4586,8 @@ function clearPathService(){
 }
 function pathResult(from,to,place,actor=null,hard=false,enqueue=false){
  const sx=Math.round(from.x),sy=Math.round(from.y),ex=Math.round(to.x),ey=Math.round(to.y);
- const key=`${place}:${sx},${sy}:${ex},${ey}:${hard?1:0}`;
  if(actor?._pathJob){const prior=actor._pathJob;
-  if(prior.key!==key)cancelPathJob(actor);
+  if(prior.place!==place||prior.sx!==sx||prior.sy!==sy||prior.ex!==ex||prior.ey!==ey||!!prior.hard!==!!hard)cancelPathJob(actor);
   else if(prior.done){actor._pathJob=null;return prior.result;}
   else{pathStats.coalesced++;return pathResultValue(prior,'pending');}
  }
@@ -4556,7 +4616,8 @@ const sharedNavStats={builds:0,nodes:0,edges:0,direct:0,graph:0,fallback:0,
  lateralManeuvers:0,reactiveManeuvers:0,spontaneousManeuvers:0,sideRight:0,sideLeft:0,sideRejected:0};
 function invalidateSharedNavigation(){sharedNav.nodes.length=0;sharedNav.nodeIndex.clear();sharedNav.buckets.clear();sharedNav.trees.clear();sharedNav.connectors.clear();
  sharedNav.built=false;sharedNav.geometryVersion++;sharedNavStats.invalidations++;}
-function navBucketKey(x,y){return Math.floor(x/NAV_ANCHOR_BUCKET)+':'+Math.floor(y/NAV_ANCHOR_BUCKET);}
+function navBucketKey(x,y){return trafficTileKey(Math.floor(x/NAV_ANCHOR_BUCKET),Math.floor(y/NAV_ANCHOR_BUCKET));}
+function navPointKey(x,y){return Number.isInteger(x)&&Number.isInteger(y)?trafficTileKey(x,y):`${x},${y}`;}
 function navPathStraight(a,b){
  if(a.x!==b.x&&a.y!==b.y)return null;
  const dx=Math.sign(b.x-a.x),dy=Math.sign(b.y-a.y),distance=Math.abs(b.x-a.x)+Math.abs(b.y-a.y),out=[];
@@ -4599,7 +4660,7 @@ function navCorridorWidth(x,y,place='town'){
 }
 function navAddNode(x,y){
  if(blocked(x,y,'town'))return null;
- const key=`${x},${y}`,old=sharedNav.nodeIndex.get(key);if(old)return old;
+ const key=navPointKey(x,y),old=sharedNav.nodeIndex.get(key);if(old)return old;
  const n={id:sharedNav.nodes.length,x,y,key,edges:[]};sharedNav.nodes.push(n);sharedNav.nodeIndex.set(key,n);
  const bucket=navBucketKey(x,y);let ids=sharedNav.buckets.get(bucket);
  if(!ids){ids=[];sharedNav.buckets.set(bucket,ids);}ids.push(n.id);return n;
@@ -4618,13 +4679,13 @@ function buildSharedNavigation(){
  sharedNav.nodes.length=0;sharedNav.nodeIndex.clear();sharedNav.buckets.clear();sharedNav.trees.clear();sharedNav.connectors.clear();sharedNavStats.edges=0;
  const grid=new Map();
  for(let y=3;y<MH-2;y+=NAV_GRAPH_GRID)for(let x=3;x<MW-2;x+=NAV_GRAPH_GRID){
-  const n=navAddNode(x,y);if(n)grid.set(`${x},${y}`,n);
+  const n=navAddNode(x,y);if(n)grid.set(navPointKey(x,y),n);
  }
  // Each link is validated tile-by-tile against actual static world geometry.
  // Missing links are safe: local A* handles tricky areas and edits.
  for(const node of [...sharedNav.nodes]){
   for(const [dx,dy] of [[NAV_GRAPH_GRID,0],[0,NAV_GRAPH_GRID]]){
-   const other=grid.get(`${node.x+dx},${node.y+dy}`);
+   const other=grid.get(navPointKey(node.x+dx,node.y+dy));
    if(other)navConnect(node,other,navPathStraight(node,other));
   }
  }
@@ -4635,7 +4696,7 @@ function buildSharedNavigation(){
   const candidates=[];
   const x0=Math.floor((door.x-NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET),x1=Math.floor((door.x+NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET);
   const y0=Math.floor((door.y-NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET),y1=Math.floor((door.y+NAV_MAX_CONNECTION)/NAV_ANCHOR_BUCKET);
-  for(let cy=y0;cy<=y1;cy++)for(let cx=x0;cx<=x1;cx++)for(const id of sharedNav.buckets.get(`${cx}:${cy}`)||[]){
+  for(let cy=y0;cy<=y1;cy++)for(let cx=x0;cx<=x1;cx++)for(const id of sharedNav.buckets.get(trafficTileKey(cx,cy))||[]){
    const n=sharedNav.nodes[id];buildingScaleStats.doorCandidates++;
    if(grid.get(n.key)===n&&Math.abs(n.x-door.x)+Math.abs(n.y-door.y)<=NAV_MAX_CONNECTION)candidates.push(n);
   }
@@ -4648,14 +4709,14 @@ function buildSharedNavigation(){
  return sharedNav;
 }
 function navNearbyAnchors(point,max=5){
- const graph=buildSharedNavigation(),key=`${point.x},${point.y}`;
+ const graph=buildSharedNavigation(),key=navPointKey(point.x,point.y);
  let cached=graph.connectors.get(key);
  if(cached){graph.connectors.delete(key);graph.connectors.set(key,cached);
   sharedNavStats.connectorHits++;return cached.slice(0,max);}
  const ids=new Set(),out=[];
  const cx=Math.floor(point.x/NAV_ANCHOR_BUCKET),cy=Math.floor(point.y/NAV_ANCHOR_BUCKET);
  for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
-  for(const id of graph.buckets.get(`${cx+dx}:${cy+dy}`)||[]){
+  for(const id of graph.buckets.get(trafficTileKey(cx+dx,cy+dy))||[]){
    if(ids.has(id))continue;ids.add(id);
    const n=graph.nodes[id],distance=Math.abs(n.x-point.x)+Math.abs(n.y-point.y);
    if(distance>NAV_MAX_CONNECTION)continue;
@@ -4669,31 +4730,45 @@ function navNearbyAnchors(point,max=5){
  if(graph.connectors.size>512)graph.connectors.delete(graph.connectors.keys().next().value);
  return entries.slice(0,max);
 }
-function navTree(goal){
+function navTree(goal,begins){
  let tree=sharedNav.trees.get(goal.id);
- if(tree){sharedNav.trees.delete(goal.id);sharedNav.trees.set(goal.id,tree);sharedNavStats.treeHits++;return tree;}
- if(sharedTreesStartedThisTick>=MAX_SHARED_TREE_BUILDS_PER_TICK){sharedNavStats.treeDeferred++;return null;}
- sharedTreesStartedThisTick++;
- // Dijkstra heap, O((V+E)logV) rather than scanning every node on each extraction.
- // Static graph connectivity is reusable; no NPC occupancy is encoded in the tree.
- const nodes=sharedNav.nodes,N=nodes.length,dist=new Float64Array(N),next=new Int32Array(N);
- dist.fill(Infinity);next.fill(-1);dist[goal.id]=0;
- const hid=[goal.id],hd=[0];
+ const nodes=sharedNav.nodes,N=nodes.length;
+ if(tree){sharedNav.trees.delete(goal.id);sharedNav.trees.set(goal.id,tree);sharedNavStats.treeHits++;if(!tree.visited)return tree;}
+ else{
+  if(sharedTreesStartedThisTick>=MAX_SHARED_TREE_BUILDS_PER_TICK){sharedNavStats.treeDeferred++;return null;}
+  sharedTreesStartedThisTick++;
+  const dist=new Float64Array(N),next=new Int32Array(N);
+  dist.fill(Infinity);next.fill(-1);dist[goal.id]=0;
+  tree={dist,next,visited:new Uint8Array(N),hid:[goal.id],hd:[0]};
+  sharedNav.trees.set(goal.id,tree);sharedNavStats.treeBuilds++;
+ }
+ if(tree.visited){
+ const {dist,next,visited,hid,hd}=tree;
+ let remaining=0;for(const begin of begins)if(!visited[begin.node.id]){visited[begin.node.id]=2;remaining++;}
+ if(!remaining)return tree;
  function push(id,d){let k=hid.length;hid.push(id);hd.push(d);while(k>0){let p=(k-1)>>1;if(hd[p]<=d)break;hid[k]=hid[p];hd[k]=hd[p];k=p;}hid[k]=id;hd[k]=d;}
  function pop(){const id=hid[0],last=hid.pop(),d=hd.pop(),len=hid.length;
   if(len){let k=0;for(;;){let j=k*2+1;if(j>=len)break;if(j+1<len&&hd[j+1]<hd[j])j++;
    if(hd[j]>=d)break;hid[k]=hid[j];hd[k]=hd[j];k=j;}hid[k]=last;hd[k]=d;}
   return id;}
- const visited=new Uint8Array(N);
- while(hid.length){const curr=pop();if(visited[curr])continue;visited[curr]=1;
+ while(remaining&&hid.length){const curr=pop();if(visited[curr]===1)continue;if(visited[curr]===2)remaining--;visited[curr]=1;
   for(const edge of nodes[curr].edges){const d=dist[curr]+edge.length;
    if(d<dist[edge.to]){dist[edge.to]=d;next[edge.to]=curr;push(edge.to,d);}
   }
+  // Relax the last settled node BEFORE pausing; its edges are needed on resume.
  }
- tree={dist,next};sharedNav.trees.set(goal.id,tree);sharedNavStats.treeBuilds++;
- // Limit retained typed-array bytes as well as entry count as the graph grows.
+ // Completed trees no longer retain search workspace.
+ if(!hid.length){tree.visited=null;tree.hid=null;tree.hd=null;}
+ }
+ // Same LRU and entry limit. Account for partial-tree arrays and live heap
+ // entries (estimated JS bytes, not a guarantee of actual allocator capacity).
  const treeCap=Math.max(1,Math.min(NAV_TREE_CAP,Math.floor(8*1024*1024/Math.max(1,N*12))));
  while(sharedNav.trees.size>treeCap)sharedNav.trees.delete(sharedNav.trees.keys().next().value);
+ // Sum only when the original cap could approach the byte budget.
+ if(sharedNav.trees.size*(N*13+(sharedNavStats.edges*2+1)*16)>8*1024*1024){
+  let bytes=0;for(const t of sharedNav.trees.values())bytes+=N*12+(t.visited?N+t.hid.length*16:0);
+  while(bytes>8*1024*1024&&sharedNav.trees.size>1){const k=sharedNav.trees.keys().next().value,t=sharedNav.trees.get(k);bytes-=N*12+(t.visited?N+t.hid.length*16:0);sharedNav.trees.delete(k);}
+ }
  return tree;
 }
 function navGraphPath(start,end,tree){
@@ -4789,7 +4864,7 @@ function sharedRouteResult(from,to,place,actor=null){
  const begins=navNearbyAnchors(start,5),ends=navNearbyAnchors(goal,5);
  if(!begins.length||!ends.length){sharedNavStats.unreachable++;return null;}
  let best=null;
- for(const end of ends){const tree=navTree(end.node);if(!tree)continue;
+ for(const end of ends){const tree=navTree(end.node,begins);if(!tree)continue;
   for(const begin of begins){const graphCost=tree.dist[begin.node.id];if(!Number.isFinite(graphCost))continue;
    const cost=begin.cost+graphCost+end.cost;
    // Cheap *local* pressure at graph entrances nudges equal-length trips
@@ -5098,11 +5173,11 @@ function admissionFrontage(b){
   if(blocked(x,y,'town')||admissionProtected(b,x,y))continue;
   // Only positions in connected walkable outside space: a tiny bounded BFS
   // through static geometry, never across the whole simulation.
-  const seen=new Set([x+','+y]),queue=[{x,y}],goal={x:b.cx,y:b.entryY};let reached=false;
+  const seen=new Set([navPointKey(x,y)]),queue=[{x,y}],goal={x:b.cx,y:b.entryY};let reached=false;
   for(let k=0;k<queue.length&&k<105&&!reached;k++){
    const p=queue[k];if(Math.abs(p.x-goal.x)+Math.abs(p.y-goal.y)<=1){reached=true;break;}
    for(const [sx,sy] of [[1,0],[-1,0],[0,1],[0,-1]]){
-    const xx=p.x+sx,yy=p.y+sy,key=xx+','+yy;
+    const xx=p.x+sx,yy=p.y+sy,key=navPointKey(xx,yy);
     if(Math.abs(xx-goal.x)>r+2||Math.abs(yy-goal.y)>r+2||blocked(xx,yy,'town')||seen.has(key))continue;
     seen.add(key);queue.push({x:xx,y:yy});
    }
@@ -5118,39 +5193,33 @@ function admissionTraceWeight(b,spot){
  const remaining=clamp((record.until-dayMinutes)/18,0,1);
  return record.spots.some(p=>Math.hypot(p.x-spot.x,p.y-spot.y)<1.5)?record.strength*remaining:0;
 }
-function admissionWaiterPositions(s){return new Set([...s.waiters.values()].map(w=>w.spot.x+','+w.spot.y));}
+function admissionWaiterPositions(s){return new Set([...s.waiters.values()].map(w=>navPointKey(w.spot.x,w.spot.y)));}
 function admissionConnected(b,s,spot){
  // No new stationary claim may sever the public access lane or trap an existing
  // waiter. All checks are confined to a 11x11 window and run only on arrivals.
- const denied=admissionWaiterPositions(s);denied.add(spot.x+','+spot.y);
- const door={x:b.cx,y:b.entryY},seen=new Set(),q=[door];
+ const denied=admissionWaiterPositions(s);denied.add(navPointKey(spot.x,spot.y));
+ const door={x:b.cx,y:b.entryY},seen=new Set(),q=[door];let publicOutlet=false;
  for(let i=0;i<q.length&&i<140;i++){
-  const p=q[i],key=p.x+','+p.y;
+  const p=q[i],key=navPointKey(p.x,p.y);
   if(seen.has(key)||blocked(p.x,p.y,'town')||denied.has(key))continue;
-  seen.add(key);
+  seen.add(key);if(Math.abs(p.x-b.cx)>=GATHER_RADIUS+1||Math.abs(p.y-b.entryY)>=GATHER_RADIUS+1)publicOutlet=true;
   for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
    const x=p.x+dx,y=p.y+dy;
    if(Math.abs(x-door.x)>GATHER_RADIUS+2||Math.abs(y-door.y)>GATHER_RADIUS+2)continue;
-   if(!seen.has(x+','+y))q.push({x,y});
+   if(!seen.has(navPointKey(x,y)))q.push({x,y});
   }
  }
  // Every waiting person must have at least one free neighboring tile with a
  // route to the preserved entrance passage once they leave their own spot.
  for(const w of [...s.waiters.values(),{spot}]){
-  if(![[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>seen.has((w.spot.x+dx)+','+(w.spot.y+dy)))){
+  if(![[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>seen.has(navPointKey(w.spot.x+dx,w.spot.y+dy)))){
    admissionStats.protectedRejects++;return false;
   }
  }
  const exitY=b.entryY+(b.doorSide==='bottom'?2:-2);
- if(!seen.has(b.cx+','+exitY)){admissionStats.protectedRejects++;return false;}
+ if(!seen.has(navPointKey(b.cx,exitY))){admissionStats.protectedRejects++;return false;}
  // The preserved doorway lane must also reach the *outside* of the crowd
  // envelope. A locally safe stand that seals the street is not safe enough.
- let publicOutlet=false;
- for(const key of seen){const [sx,sy]=key.split(',').map(Number);
-  if(Math.abs(sx-b.cx)>=GATHER_RADIUS+1||Math.abs(sy-b.entryY)>=GATHER_RADIUS+1){
-   publicOutlet=true;break;
-  }
- }
  if(!publicOutlet){admissionStats.protectedRejects++;return false;}
  return true;
 }
@@ -5158,7 +5227,7 @@ function admissionPosition(n,b,s){
  const free=[];const now=admissionFrontage(b),taken=admissionWaiterPositions(s);
  const others=[...s.waiters.keys()].map(id=>residents[id]).filter(Boolean);
  const trace=admissionTrace.get(b.id),memory=trace&&trace.until>dayMinutes?trace:null;
- for(const spot of now){const key=spot.x+','+spot.y;
+ for(const spot of now){const key=navPointKey(spot.x,spot.y);
   if(taken.has(key)||reservationOwner('town',spot.x,spot.y)!==undefined||
    occupiedAt(n,'town',spot.x,spot.y,.9))continue;
   if(!admissionConnected(b,s,spot))continue;
@@ -5823,36 +5892,32 @@ function integrateNeeds(n){
 }
 // Exact same observable numeric fields; serialization reads the current values.
 // The backing records and future events are transient, never saved.
+const citizenClockProperties=Object.fromEntries(['hunger','energy','social','fun','hygiene'].map(key=>[key,{
+ configurable:true,enumerable:true,
+ get(){integrateNeeds(this);return this._life.needs[key];},
+ set(value){integrateNeeds(this);this._life.needs[key]=value;}
+}]));
+Object.assign(citizenClockProperties,{
+ phase:{configurable:true,enumerable:true,get(){return this._life.phase;},set(next){
+  const state=this._life;if(state.phase===next)return;
+  integrateNeeds(this);const remaining=this.actionLeft;
+  state.actionValue=remaining;state.actionAt=dayMinutes;state.phase=next;
+  if(lifeTrackingReady)onLifePhase(this,next);
+ }},
+ actionLeft:{configurable:true,enumerable:true,
+  get(){const state=this._life;return state.phase==='perform'?Math.max(0,state.actionValue-(dayMinutes-state.actionAt)):state.actionValue;},
+  set(value){const state=this._life;state.actionValue=value;state.actionAt=dayMinutes;
+   if(lifeTrackingReady&&state.phase==='perform')scheduleActivityWake(this);}},
+ thinkAt:{configurable:true,enumerable:true,get(){return this._life.thinkAt;},set(value){this._life.thinkAt=value;
+  if(lifeTrackingReady&&this.phase==='idle'&&!this.task)registerIdle(this);}}
+});
 function attachCitizenClock(n){
  if(n._life)return;
  const needs=Object.fromEntries(['hunger','energy','social','fun','hygiene'].map(k=>[k,n[k]]));
  const state={needAt:dayMinutes,needs,actionValue:n.actionLeft||0,actionAt:dayMinutes,
-  activityGen:0,socialGen:0,dailyGen:0};
+  activityGen:0,socialGen:0,dailyGen:0,phase:n.phase,thinkAt:n.thinkAt};
  Object.defineProperty(n,'_life',{value:state,configurable:true,enumerable:false});
- for(const key of Object.keys(needs))Object.defineProperty(n,key,{
-  configurable:true,enumerable:true,
-  get(){integrateNeeds(n);return state.needs[key];},
-  set(value){integrateNeeds(n);state.needs[key]=value;}
- });
- const originalPhase=n.phase;
- Object.defineProperty(n,'phase',{configurable:true,enumerable:true,
-  get(){return state.phase;},set(next){
-   if(state.phase===next)return;
-   integrateNeeds(n);const remaining=n.actionLeft;
-   state.actionValue=remaining;state.actionAt=dayMinutes;state.phase=next;
-   if(lifeTrackingReady)onLifePhase(n,next);
-  }});
- state.phase=originalPhase;
- Object.defineProperty(n,'actionLeft',{configurable:true,enumerable:true,
-  get(){return state.phase==='perform'?Math.max(0,state.actionValue-(dayMinutes-state.actionAt)):state.actionValue;},
-  set(value){state.actionValue=value;state.actionAt=dayMinutes;
-   if(lifeTrackingReady&&state.phase==='perform')scheduleActivityWake(n);}
- });
- let pending=n.thinkAt;
- Object.defineProperty(n,'thinkAt',{configurable:true,enumerable:true,
-  get(){return pending;},set(value){pending=value;
-   if(lifeTrackingReady&&n.phase==='idle'&&!n.task)registerIdle(n);}
- });
+ Object.defineProperties(n,citizenClockProperties);
 }
 function onLifePhase(n,phase){
  if(n._pathJob&&phase!=='path-wait'&&!MOVING_PHASES.has(phase))cancelPathJob(n);
@@ -5907,7 +5972,7 @@ function scheduleSocialWake(n,at=dayMinutes+1){
  if(!lifeTrackingReady||!n._life)return;
  const gen=++n._life.socialGen;
  if(n.visitor&&!n.active||n.phase==='away')return;
- lifePush({kind:'social',id:n.id,at:Math.max(dayMinutes+.05,at),gen});
+ lifePush({kind:'social',id:n.id,at:Math.max(dayMinutes+.05,at,(n.lastSocial||-9999)+34),gen});
 }
 function wakePassiveActivity(n){
  if(n.phase!=='perform'||!n.task)return;
@@ -6316,10 +6381,8 @@ function addMood(n,kind,strength,cause='',sourceId=null,wasSeen=false,duration=n
  n.moodlets=n.moodlets.slice(0,7);markCitizenDirty(n);
 }
 function moodInfo(n){
- const active=(n.moodlets||[]).filter(m=>m.until>dayMinutes);
- let score=(n.disposition||0)*.44+(n.energy-55)*.15+(n.fun-55)*.18+(n.social-55)*.20+(n.hunger-55)*.12;
- for(const m of active)score+=m.strength*clamp((m.until-dayMinutes)/Math.max(1,m.until-m.created),0,1);
- let lead=active[0];
+ let lead,score=(n.disposition||0)*.44+(n.energy-55)*.15+(n.fun-55)*.18+(n.social-55)*.20+(n.hunger-55)*.12;
+ for(const m of n.moodlets||[])if(m.until>dayMinutes){lead??=m;score+=m.strength*clamp((m.until-dayMinutes)/Math.max(1,m.until-m.created),0,1);}
  if(lead&&Math.abs(lead.strength)>11){return {label:moodLabels[lead.kind]||'Pensive',score,lead};}
  if(score>21)return {label:'Elated',score,lead};
  if(score>10)return {label:'Content',score,lead};
@@ -7166,7 +7229,7 @@ function npcMove(n,dt){
   const proposed=Math.min(travel,dist),nextX=n.x+dx/dist*proposed,nextY=n.y+dy/dist*proposed;
   // Checking only the waypoint center can let two interpolating walkers overlap
   // BEFORE either reaches that center. Check the actual proposed physical step.
-  const blocker=occupiedBy(n,p.x,p.y,.85)||occupiedBy(n,nextX,nextY,.85);
+  const blocker=occupiedBy(n,p.x,p.y,.85)||((nextX!==p.x||nextY!==p.y)?occupiedBy(n,nextX,nextY,.85):null);
   const owner=reservationOwner(n.place,p.x,p.y);
   if(!allowed||blocker||(owner!==undefined&&owner!==n.id&&dist<1.4&&n.route.length===1)){
    if(blocker||(owner!==undefined&&owner!==n.id&&dist<1.4&&n.route.length===1))granularAbortStep(n,p);
@@ -7271,7 +7334,7 @@ const SOCIAL_ACTIVITY_BARRIERS=Object.freeze({idle:18,sit:20,fun:22,tv:30,eat:32
  social:25,downtime:17,clean:52,tidy:52,water:48,cook:58,wash:52,jog:78,walk:65,work:86,sleep:100,hygiene:100,game:100,adventure:100});
 function hardSocialBlock(n){return !n||n.place==='away'||n.visitor&&!n.active||n._gridlockLease||n.adventureId||n.gameId||
  n._seekId||n.phase==='seek'||n.phase==='path-wait'||n.phase==='portal-wait'||
- ['sleep','hygiene','adventure','game'].includes(n.task?.kind);}
+ (n.task?.kind==='sleep'||n.task?.kind==='hygiene'||n.task?.kind==='adventure'||n.task?.kind==='game');}
 function socialBarrier(n){
  if(hardSocialBlock(n))return 100;
  if(MOVING_PHASES.has(n.phase))return SOCIAL_ACTIVITY_BARRIERS.walk;
@@ -7313,12 +7376,13 @@ function sampleAmbientNeighbors(a,visit,maxSamples=AMBIENT_SOCIAL_MAX_SAMPLES){
  // A single resident in the whole search region has nobody to speak with.
  // A one-person *bucket* is NOT skipped: their neighbor may be in the next cell.
  if(total===0||(total===1&&buckets[0][0]===a))return 0;
- const swaps=new Map();let remaining=total,examined=0;
+ const swapKeys=[],swapValues=[];let remaining=total,examined=0;
  while(remaining>0&&examined<maxSamples){
   const choiceIndex=Math.floor(Math.random()*remaining),last=remaining-1;
-  const actual=swaps.has(choiceIndex)?swaps.get(choiceIndex):choiceIndex;
-  if(choiceIndex!==last)swaps.set(choiceIndex,swaps.has(last)?swaps.get(last):last);
-  swaps.delete(last);remaining--;
+  const ci=swapKeys.indexOf(choiceIndex),li=swapKeys.indexOf(last);
+  const actual=ci<0?choiceIndex:swapValues[ci],tail=li<0?last:swapValues[li];
+  if(choiceIndex!==last){if(ci<0){swapKeys.push(choiceIndex);swapValues.push(tail);}else swapValues[ci]=tail;}
+  remaining--;
   let offset=actual,candidate=null;
   for(const bucket of buckets){
    if(offset<bucket.length){candidate=bucket[offset];break;}
@@ -7333,22 +7397,22 @@ function sampleAmbientNeighbors(a,visit,maxSamples=AMBIENT_SOCIAL_MAX_SAMPLES){
 // This sampler is *only* for optional social discovery. It never replaces
 // spatialNear/occupiedBy used for witnesses, yielding, reservations or teleportation.
 function sampleSocialCandidates(a,visit,max=AMBIENT_SOCIAL_MAX_SAMPLES){
- const used=new Set([a.id]);let examined=0;
+ const used=[a.id];let examined=0;
  const keys=Object.keys(a.knownPeople||{});
  // More reserved people preferentially try a familiar face; all lookups are by ID.
  const familiarBudget=clamp(Math.round(6-(a.socialiteIndex??50)*.04),2,6);
  const familiarAttempts=Math.min(10,keys.length?familiarBudget*3:0);
  for(let i=0;i<familiarAttempts&&examined<Math.min(max,familiarBudget);i++){
   const id=Number(keys[Math.floor(Math.random()*keys.length)]),b=residents[id];
-  if(!b||used.has(id)||b.place!==a.place||b.visitor&&!b.active)continue;
-  used.add(id);examined++;
+  if(!b||used.includes(id)||b.place!==a.place||b.visitor&&!b.active)continue;
+  used.push(id);examined++;
   if(visit(b)===false)return examined;
  }
  if(examined<max){
   // The bucket sampler is uniform across records and does not traverse a crowd.
   examined+=sampleAmbientNeighbors(a,b=>{
-   if(used.has(b.id))return;
-   used.add(b.id);return visit(b);
+   if(used.includes(b.id))return;
+   used.push(b.id);return visit(b);
   },max-examined);
  }
  return examined;
@@ -7539,7 +7603,7 @@ function boundCamera(){
  camera.y=hh*2>=h?h/2:clamp(camera.y,hh,h-hh);
 }
 function zoomTo(newZoom,pixelX=screenW/2,pixelY=screenH/2){
- let old=camera.zoom;newZoom=clamp(newZoom,scene==='town'?Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))):.52,2.8);
+ let old=camera.zoom;newZoom=clamp(newZoom,scene==='town'?Math.min(.045,Math.max(TOWN_SCALE_SIZE>7?.004:.012,(screenW-28)/(MW*TILE))):.52,2.8);
  camera.x+=(pixelX-screenW/2)*(1/old-1/newZoom);
  camera.y+=(pixelY-screenH/2)*(1/old-1/newZoom);
  camera.zoom=newZoom;boundCamera();
@@ -7549,13 +7613,13 @@ function showWholeTown(){
  following=null;followingScene=null;
  camera.x=MW*TILE/2;camera.y=MH*TILE/2;
  camera.zoom=Math.min((screenW-28)/(MW*TILE),(screenH-28)/(MH*TILE));
- camera.zoom=clamp(camera.zoom,Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))),2.8);
+ camera.zoom=clamp(camera.zoom,Math.min(.045,Math.max(TOWN_SCALE_SIZE>7?.004:.012,(screenW-28)/(MW*TILE))),2.8);
  lastTownCamera={...camera};boundCamera();
  showNotice('Whole town · Pinch or tap + to zoom in');
 }
 function resetCameraTo(n){scene=n.place;updateSceneTag();camera.x=tiles(n.x+.5);camera.y=tiles(n.y+.5);boundCamera();}
 function updateSceneTag(){tag.textContent=scene==='town'?'⛲ Lantern Square':`⌂ ${byId[scene]?.name||'Inside'}`;$('townBtn').textContent=scene==='town'?'▦ All':'← Town';$('mapCaption').textContent=scene==='town'?'WILLOWBROOK TOWN':'TAP TO GO OUT';}
-function setScene(s){if(scene==='town'&&s!=='town')lastTownCamera={...camera};scene=s;updateSceneTag();following=null;followingScene=null;selection=null;closeSheet();if(scene==='town'){camera.x=lastTownCamera.x;camera.y=lastTownCamera.y;camera.zoom=clamp(lastTownCamera.zoom,Math.min(.045,Math.max(.012,(screenW-28)/(MW*TILE))),1.4);}else{const {width:rw,height:rh}=interiorDimensions(scene);camera.x=tiles(rw/2);camera.y=tiles(rh/2);camera.zoom=1.22;}boundCamera();}
+function setScene(s){if(scene==='town'&&s!=='town')lastTownCamera={...camera};scene=s;updateSceneTag();following=null;followingScene=null;selection=null;closeSheet();if(scene==='town'){camera.x=lastTownCamera.x;camera.y=lastTownCamera.y;camera.zoom=clamp(lastTownCamera.zoom,Math.min(.045,Math.max(TOWN_SCALE_SIZE>7?.004:.012,(screenW-28)/(MW*TILE))),1.4);}else{const {width:rw,height:rh}=interiorDimensions(scene);camera.x=tiles(rw/2);camera.y=tiles(rh/2);camera.zoom=1.22;}boundCamera();}
 function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));}
 function stroke(x,y,w,h,c,t=2){ctx.strokeStyle=c;ctx.lineWidth=t;ctx.strokeRect(Math.round(x)+.5,Math.round(y)+.5,Math.round(w)-1,Math.round(h)-1);}
 function line(x1,y1,x2,y2,c,w=2){ctx.strokeStyle=c;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}
@@ -7991,16 +8055,15 @@ function personSmallArt(n,artShiftX=0,artShiftY=0){
  const X=tiles(ix+.5)-artShiftX,Y=tiles(iy+.5)-artShiftY;
  const physicalHeight=43*camera.zoom; // Character spans about -25..+18 world pixels.
  if(physicalHeight<.7)return; // A genuinely subpixel character need not show.
- ctx.save();ctx.translate(Math.round(X),Math.round(Y));
- const moving=!!n.route?.length;
+ const px=Math.round(X),py=Math.round(Y),moving=!!n.route?.length;
  const detail=physicalHeight>=8,stride=moving?Math.round(Math.sin(frame*.17+n.id)*(detail?2:3)):0;
- atlasPerson(spriteKey(n,detail?'mid':'far',stride),()=>spriteSmall(n,stride,detail));
+ const e=spriteAtlasEntry(spriteKey(n,detail?'mid':'far',stride),()=>spriteSmall(n,stride,detail));
+ ctx.drawImage(e.page.canvas,e.sx,e.sy,SPRITE_CELL,SPRITE_CELL,px-30,py-40,SPRITE_CELL,SPRITE_CELL);
  // Selection is allowed to highlight the citizen, but cannot enlarge their sprite.
  if(selection===n.id||following===n.id){
-  ctx.strokeStyle='#ffe68a';ctx.lineWidth=2;
-  ctx.strokeRect(-16,-28,32,49);
+  ctx.save();ctx.strokeStyle='#ffe68a';ctx.lineWidth=2;
+  ctx.strokeRect(px-16,py-28,32,49);ctx.restore();
  }
- ctx.restore();
 }
 // Speech is drawn in screen-space so text remains readable when the camera is zoomed out.
 // At whole-town zoom a small speech marker replaces the large captions; tap it to zoom in.
@@ -8012,7 +8075,7 @@ function screenPos(n){return {
 function drawSpeechOverlay(){
  speechHits=[];
  const now=performance.now(), used=[];
- const talking=[];visitPlaceResidents(scene,n=>{if(n.bubble&&n.bubble.until>now)talking.push(n);});
+ const talking=[];if(scene==='town'&&camera.zoom<.08){const n=residents[following??selection];if(n?.place===scene&&n.bubble?.until>now)talking.push(n);}else visitPlaceResidents(scene,n=>{if(n.bubble&&n.bubble.until>now)talking.push(n);});
  // Draw farther-down residents last so nearby replies have priority.
  talking.sort((a,b)=>a.y-b.y);
  for(const n of talking){
@@ -9054,7 +9117,7 @@ function initCrowdLabControls(){
  const label=$('crowdLabLabel'),options=$('crowdLabOptions'),metrics=$('crowdLabMetrics');
  label.textContent=CROWD_LAB_POPULATION.toLocaleString();
  const sizeRow=document.createElement('div');sizeRow.className='betaMetric';sizeRow.textContent='Town districts: ';
- for(const size of [3,5,7]){const b=document.createElement('button');b.textContent=size+'×'+size;b.className=size===TOWN_SCALE_SIZE?'selected':'';b.onclick=()=>{if(size===TOWN_SCALE_SIZE)return;const p=new URLSearchParams(location.search);p.set('districts',size);location.assign(location.href.split('#')[0].split('?')[0]+'?'+p);};sizeRow.appendChild(b);}
+ for(const size of [3,5,7,10,14,17,21]){const b=document.createElement('button');b.textContent=size+'×'+size;b.className=size===TOWN_SCALE_SIZE?'selected':'';b.onclick=()=>{if(size===TOWN_SCALE_SIZE)return;const p=new URLSearchParams(location.search);p.set('districts',size);location.assign(location.href.split('#')[0].split('?')[0]+'?'+p);};sizeRow.appendChild(b);}
  options.after(sizeRow);
  $('crowdLabFindCrowd').addEventListener('click',()=>crowdLabWatchBusiestStreet());
  $('crowdLabNuke').addEventListener('click',showSaves);
@@ -9065,7 +9128,7 @@ function initCrowdLabControls(){
   button.addEventListener('click',()=>{
    if(count===CROWD_LAB_POPULATION)return;
    const base=location.href.split('#',1)[0].split('?',1)[0];
-   location.assign(base+'?population='+count);
+   const p=new URLSearchParams(location.search);p.set('population',count);location.assign(base+'?'+p);
   });options.appendChild(button);
  }
  const setCrowdPanelExpanded=(expanded)=>{
